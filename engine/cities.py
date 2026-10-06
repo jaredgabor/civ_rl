@@ -1,67 +1,115 @@
+"""Array-backed city state; a zero-HP city remains until captured."""
+
+from dataclasses import dataclass
+
 import numpy as np
 
-BASE_STRENGTH_REFERENCE = 25
-BASE_HP = 100
+from engine.rules import STANDARD_RULES, Ruleset
+from engine.types import Coordinate, Owner
+from engine.units import UnitStates
+
+
+@dataclass(frozen=True, slots=True)
+class CityView:
+    id: int
+    owner: Owner
+    position: Coordinate
+    hp: int
+    max_hp: int
+    active: bool
 
 
 class CityStates:
-    """
-    This is a container for all the state vectors
-    describing cities.  It has nothing to do with Civ6
-    independent "City States."
-    """
+    """Fixed-capacity cities with stable IDs and no v1 walls or garrisons."""
 
-    def __init__(self, max_cities=10):
-        self.city_location = np.zeros((max_cities, 2), np.int8)
-        self.city_population = np.zeros(max_cities, dtype=np.int8)
+    def __init__(self, max_cities: int = 10, rules: Ruleset = STANDARD_RULES) -> None:
+        if type(max_cities) is not int or max_cities <= 0:
+            raise ValueError("max_cities must be a positive integer")
+        self.rules = rules
+        self.capacity = max_cities
+        self.count = 0
+        self.city_location = np.zeros((max_cities, 2), dtype=np.int32)
+        self.city_owner = np.zeros(max_cities, dtype=np.int16)
         self.city_hp = np.zeros(max_cities, dtype=np.int32)
-        self.garrison_unit_index = -1 + np.zeros(max_cities, dtype=np.int32)
-        self.city_owner = np.zeros(max_cities, np.int8)
+        self.city_max_hp = np.zeros(max_cities, dtype=np.int32)
+        self.city_active = np.zeros(max_cities, dtype=np.bool_)
 
-    def get_garrison_unit_strength(self, city_index, units):
-        unit_index = self.garrison_unit_index[city_index]
-        strength = units.get_combat_strength(unit_index)
-        return strength
+    def _check_id(self, city_id: int) -> None:
+        if type(city_id) is not int or not 0 <= city_id < self.count:
+            raise ValueError(f"unknown city ID: {city_id}")
 
-    def compute_combat_strength(self, ind, units):
-        # Base strength is owner's strongest unit - 10
-        owner_index = self.city_owner[ind]
-        max_unit_strength = units.get_max_unit_strength(owner_index)
-        reference_unit_strength = max(BASE_STRENGTH_REFERENCE, max_unit_strength)
-        base_strength = reference_unit_strength - 10
+    def spawn(self, owner: Owner, position: Coordinate) -> int:
+        if self.count >= self.capacity:
+            raise ValueError("city capacity exceeded")
+        if not isinstance(owner, Owner):
+            raise ValueError("owner must be an Owner")
+        position = UnitStates._position(position)
+        city_id = self.count
+        self.city_location[city_id] = position
+        self.city_owner[city_id] = int(owner)
+        self.city_hp[city_id] = self.rules.city_max_hp
+        self.city_max_hp[city_id] = self.rules.city_max_hp
+        self.city_active[city_id] = True
+        self.count += 1
+        return city_id
 
-        # Strength is the larger of the base_strength (which is
-        # based on the strongest unit) and the garrison unit's
-        # strength
-        garrison_strength = self.get_garrison_unit_strength(ind, units)
-        base_combat_strength = max(base_strength, garrison_strength)
+    def view(self, city_id: int) -> CityView:
+        self._check_id(city_id)
+        return CityView(
+            id=city_id,
+            owner=Owner(int(self.city_owner[city_id])),
+            position=tuple(int(value) for value in self.city_location[city_id]),
+            hp=int(self.city_hp[city_id]),
+            max_hp=int(self.city_max_hp[city_id]),
+            active=bool(self.city_active[city_id]),
+        )
 
-        # Add in bonuses
-        wall_bonus = 0
-        hill_bonus = 0
-        undamaged_combat_strength = base_combat_strength + wall_bonus + hill_bonus
+    def snapshot(self) -> tuple[CityView, ...]:
+        return tuple(self.view(city_id) for city_id in range(self.count))
 
-        # Calculate the damaged city penalty
-        current_hp = self.city_hp[ind]
-        max_hp = BASE_HP
-        hp_penalty = (current_hp / max_hp - 1) * 10
-        return undamaged_combat_strength + hp_penalty
+    def active_ids(self, owner: Owner | None = None) -> tuple[int, ...]:
+        return tuple(
+            city_id
+            for city_id in range(self.count)
+            if self.city_active[city_id]
+            and (owner is None or self.city_owner[city_id] == owner)
+        )
 
-    def apply_city_damage(self, ind, damage):
-        self.city_hp[ind] -= damage
+    def damage(self, city_id: int, amount: int) -> int:
+        self._check_id(city_id)
+        if not self.city_active[city_id]:
+            raise ValueError("cannot damage a captured city")
+        if type(amount) is not int or amount < 0:
+            raise ValueError("damage must be a nonnegative integer")
+        before = int(self.city_hp[city_id])
+        self.city_hp[city_id] = max(0, before - amount)
+        return before - int(self.city_hp[city_id])
 
-    def check_captured(self, city_index, units, attacker_index):
-        capture_flag = False
-        if self.city_hp[city_index] <= 0:
-            unit_type = units.unit_type[attacker_index]
-            if unit_type.attack_range == 0:
-                capture_flag = True
-        return capture_flag
+    def heal(self, city_id: int, amount: int) -> int:
+        self._check_id(city_id)
+        if not self.city_active[city_id]:
+            raise ValueError("cannot heal a captured city")
+        if type(amount) is not int or amount < 0:
+            raise ValueError("healing must be a nonnegative integer")
+        before = int(self.city_hp[city_id])
+        self.city_hp[city_id] = min(int(self.city_max_hp[city_id]), before + amount)
+        return int(self.city_hp[city_id]) - before
 
-    def heal_cities(self):
-        # TODO: check if healing should occur
-        # (depending on whether city is under siege)
-        self.city_hp += 10
+    def capture(self, city_id: int) -> None:
+        self._check_id(city_id)
+        if not self.city_active[city_id] or self.city_hp[city_id] != 0:
+            raise ValueError("only an active zero-HP city can be captured")
+        self.city_active[city_id] = False
 
-        # Cities can't have more than 100 HP
-        self.city_hp = np.clip(self.city_hp, a_max=BASE_HP)
+    def copy(self) -> "CityStates":
+        duplicate = CityStates(self.capacity, self.rules)
+        duplicate.count = self.count
+        for name in (
+            "city_location",
+            "city_owner",
+            "city_hp",
+            "city_max_hp",
+            "city_active",
+        ):
+            getattr(duplicate, name)[:] = getattr(self, name)
+        return duplicate
