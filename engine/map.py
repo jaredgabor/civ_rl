@@ -115,6 +115,17 @@ class HexMap:
         self._features.flags.writeable = False
         return self
 
+    def copy(self) -> "HexMap":
+        """Return an independent map with the same static layout and freeze state."""
+        duplicate = HexMap(
+            self.width,
+            self.height,
+            terrain=self._terrain,
+            features=self._features,
+            rivers=self._rivers,
+        )
+        return duplicate.freeze() if self._frozen else duplicate
+
     def in_bounds(self, row: int, col: int) -> bool:
         return 0 <= row < self.height and 0 <= col < self.width
 

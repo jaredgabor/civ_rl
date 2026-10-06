@@ -9,7 +9,8 @@ Current milestone: B — mutable state and legal actions.
 | T03 | Complete | Focused pytest: 12 passed after review fix; full pytest: 34 passed; Ruff lint/format passed. | Static odd-row map, validated terrain/features, canonical rivers, distance, and legacy ID decoder. |
 | T04 | Complete | Focused visibility pytest: 7 passed; full pytest: 34 passed; Ruff lint/format and diff check passed. | Range-2 shot needs at least one clear shared intermediate tile; prototype renderer color lookup adjusted to separate terrain/features. |
 | T05 | Complete | Focused pytest: 8 passed; full pytest: 42 passed; Ruff lint/format and diff check passed. | Stable array-backed IDs, immutable views, bounded HP, per-turn reset, persistent zero-HP city; removed prototype garrison/strength logic. |
+| T06 | Complete | Focused pytest: 19 passed; full pytest: 61 passed; Ruff lint/format and diff check passed. | State owns copies of map/entities, preserves seeded RNG across copies, derives occupancy, validates bounds/uniqueness/HP/terminal consistency, and exports immutable snapshots. |
 
 Current blockers: None.
 
-Next ticket: T06 (Milestone B).
+Next ticket: T07 (Milestone B).
