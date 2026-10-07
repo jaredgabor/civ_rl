@@ -13,7 +13,8 @@ Current milestone: C — deterministic siege engine (in progress).
 | T07 | Complete | Focused pytest: 8 passed; full pytest: 69 passed; Ruff lint/format and diff check passed. | Typed immutable actions/events, pure legal discovery, city-only attacks, fixed-order action list, and shared river movement quote; full-movement river exception requires no prior move. |
 | T08 | Complete | Focused pytest: 18 passed; full pytest: 87 passed; Ruff lint/format and diff check passed. | One-hex resolver uses T07's shared movement quote, emits a before/after event, and leaves rejected actions unchanged; full-budget river crossing consumes all MP. |
 | T09 | Complete | Focused pytest: 17 passed; full pytest: 104 passed; Ruff lint/format and diff check passed. | Capped exponential damage with half-up rounding; simultaneous melee retaliation, ranged no-retaliation, zero-HP persistence, and living capture-capable melee-only capture. |
+| T10 | Complete | Focused pytest: 17 passed; full pytest: 121 passed; Ruff lint/format and diff check passed. | Validated one-city scenario specification and atomic Game facade; idle-unit/city healing, turn reset, immediate capture/all-dead outcomes, turn-20 timeout, reproducible reset/events. |
 
 Current blockers: None.
 
-Next ticket: T10 (Milestone C).
+Next ticket: T11 (Milestone C).
