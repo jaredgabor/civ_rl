@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: D — human debugging and visualization (complete).
+Current milestone: E — replay and RL handoff (complete).
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -18,6 +18,7 @@ Current milestone: D — human debugging and visualization (complete).
 | T12 | Complete | Focused pytest: 5 passed; full pytest: 135 passed; Ruff lint/format, diff check, and headless victory CLI passed. | Pure text state/action/event/rejection formatting and `python -m debug.cli`; named or supplied JSON action scripts print each transition without notebook or engine print side effects. |
 | T13 | Complete | Focused pytest: 6 passed; full pytest: 141 passed; Ruff lint/format and diff check passed; Agg PNG smoke test produced 800×600 image. | Snapshot-only immutable scene adapter; engine and renderer share odd-row centers/vertices/river edges; static terrain, rivers, city, units, HP, MP, and optional coordinates render without live-state mutation. |
 | T14 | Complete | Focused pytest: 6 passed; full pytest: 147 passed; Ruff lint/format and diff check passed; visually inspected temporary opening, damage, and capture PNGs. | Snapshot HUD with turn/side/status/city/selected unit/action/events; movement/damage/heal/death/capture overlays; fixed-size uint8 RGB, explicit PNG save, and axes/figure reuse tests. Zero-damage capture overlays suppressed after visual review. |
+| T15 | Complete | Focused pytest: 9 passed; full pytest: 157 passed; Ruff lint/format and diff check passed; victory/defeat/timeout fresh-process replay tests and PNG CLI test passed. Render-free benchmark: 1,109–1,375 actions/s across three 6,000-action samples. | Self-contained schema/ruleset-v1 JSON with full scenario/rules/seed/actions/events/outcome/final snapshot and SHA-256 consistency digest; strict load/verify, step/seek, headless replay CLI, benchmark command, and `ENGINE_READINESS.md` audit. Replay consistency is not cryptographic authentication. |
 
 Post-milestone clarification: HUD unit detail is display-only, not a gameplay
 selection or action lock. The engine permits interleaved actions across units,
@@ -25,6 +26,9 @@ including unit 0 → unit 2 → unit 0 movement within one turn; the integration
 test covers this exact sequence. Full validation: 148 tests, Ruff lint/format,
 and diff check passed.
 
-Current blockers: None.
+Current blockers: None. Open RL-handoff risks and performance context are in
+`ENGINE_READINESS.md`.
 
-Next ticket: T15 (Milestone E). Do not start until the user asks to continue.
+Next work: agree on the Gymnasium observation, fixed unit-specific action
+catalog/mask, reward, and terminal/truncated mapping. Do not start the RL
+wrapper until the user asks to continue.
