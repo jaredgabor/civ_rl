@@ -5,6 +5,7 @@ from enum import IntEnum
 
 import numpy as np
 
+from engine.geometry import hex_center
 from engine.types import Coordinate, Feature, Terrain
 
 LEGACY_TERRAIN: dict[int, tuple[Terrain, Feature]] = {
@@ -160,6 +161,11 @@ class HexMap:
         self._check_coord(a)
         self._check_coord(b)
         return hex_distance(a, b)
+
+    def tile_center(self, coord: Coordinate, size: float = 1.0) -> tuple[float, float]:
+        """Scale-independent odd-row center, shared with the renderer."""
+        self._check_coord(coord)
+        return hex_center(*coord, size=size)
 
     def terrain_at(self, coord: Coordinate) -> Terrain:
         self._check_coord(coord)
