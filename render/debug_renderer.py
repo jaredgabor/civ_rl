@@ -49,6 +49,8 @@ class DebugRenderer(HexMapRenderer):
         A supplied map axes is cleared and reused. Its figure gains at most one
         HUD axes, also cleared on every call; no prior frame artists accumulate.
         The caller owns the returned figure when using this method directly.
+        ``selected_unit_id`` changes visual focus only; it never constrains
+        which unit the game or a future agent may act with next.
         """
         scene = scene_from_snapshot(snapshot)
         selected = self._selected_unit(scene, last_action, selected_unit_id)
@@ -296,7 +298,7 @@ class DebugRenderer(HexMapRenderer):
             label(0.67, f"City C{city.id}: {city.hp}/{city.max_hp} HP", bold=True)
             label(0.62, city_state, size=9, color="#cbd5e1")
 
-        label(0.54, "SELECTED UNIT", size=9, color="#93c5fd", bold=True)
+        label(0.54, "UNIT DETAIL (DISPLAY ONLY)", size=9, color="#93c5fd", bold=True)
         if selected is None:
             label(0.50, "None", size=9)
         else:

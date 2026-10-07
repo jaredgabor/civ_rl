@@ -19,6 +19,12 @@ Current milestone: D — human debugging and visualization (complete).
 | T13 | Complete | Focused pytest: 6 passed; full pytest: 141 passed; Ruff lint/format and diff check passed; Agg PNG smoke test produced 800×600 image. | Snapshot-only immutable scene adapter; engine and renderer share odd-row centers/vertices/river edges; static terrain, rivers, city, units, HP, MP, and optional coordinates render without live-state mutation. |
 | T14 | Complete | Focused pytest: 6 passed; full pytest: 147 passed; Ruff lint/format and diff check passed; visually inspected temporary opening, damage, and capture PNGs. | Snapshot HUD with turn/side/status/city/selected unit/action/events; movement/damage/heal/death/capture overlays; fixed-size uint8 RGB, explicit PNG save, and axes/figure reuse tests. Zero-damage capture overlays suppressed after visual review. |
 
+Post-milestone clarification: HUD unit detail is display-only, not a gameplay
+selection or action lock. The engine permits interleaved actions across units,
+including unit 0 → unit 2 → unit 0 movement within one turn; the integration
+test covers this exact sequence. Full validation: 148 tests, Ruff lint/format,
+and diff check passed.
+
 Current blockers: None.
 
 Next ticket: T15 (Milestone E). Do not start until the user asks to continue.

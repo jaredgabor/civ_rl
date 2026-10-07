@@ -573,8 +573,11 @@ provide the evidence needed before starting the RL wrapper.
   baseline step-rate results and any open risks.
 
 **Handoff:** The next backlog begins with Gymnasium observation design, stable
-action-index/mask encoding, reward definition, and PPO/MaskablePPO training. It
-must consume this engine rather than modify its mechanics.
+action-index/mask encoding, reward definition, and PPO/MaskablePPO training. A
+non-`EndTurn` action must identify its unit as well as its destination/target;
+the mask must cover all eligible units after every step, with no forced unit
+selection phase or unit order. It must consume this engine rather than modify
+its mechanics.
 
 ---
 

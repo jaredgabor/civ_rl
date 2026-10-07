@@ -17,7 +17,12 @@ from engine.actions import (
 )
 from engine.game import Game
 from engine.rules import STANDARD_RULES
-from engine.scenarios import CityPlacement, ScenarioSpec, UnitPlacement
+from engine.scenarios import (
+    CityPlacement,
+    ScenarioSpec,
+    UnitPlacement,
+    make_initial_siege,
+)
 from engine.types import Outcome, Owner, TargetKind, UnitKind
 
 
@@ -82,6 +87,32 @@ def test_apply_move_then_attack_and_turn_flags() -> None:
     assert game.state.last_event == attack_events[-1]
     with pytest.raises(IllegalAction):
         game.apply(attack)
+    game.state.validate()
+
+
+def test_units_can_interleave_moves_within_one_turn() -> None:
+    game = make_initial_siege()
+    first = Move(0, (3, 0))
+    other = Move(2, (1, 2))
+    second = Move(0, (2, 0))
+
+    assert first in game.legal_actions()
+    game.apply(first)
+    assert game.state.units.view(0).movement_remaining == 1
+    assert other in game.legal_actions()
+    assert second in game.legal_actions()
+
+    game.apply(other)
+    assert game.state.units.view(2).movement_remaining == 1
+    assert second in game.legal_actions()
+
+    game.apply(second)
+    assert game.state.units.view(0).movement_remaining == 0
+    assert game.state.units.view(0).position == (2, 0)
+    assert game.state.units.view(2).position == (1, 2)
+    assert game.state.turn == 1
+    assert game.actions == (first, other, second)
+    assert any(getattr(action, "unit_id", None) == 2 for action in game.legal_actions())
     game.state.validate()
 
 

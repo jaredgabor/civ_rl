@@ -41,6 +41,7 @@ def test_opening_hud_has_status_city_and_selected_unit_without_wall_capability()
     assert "Status: Ongoing" in text
     assert "City C0: 100/100 HP" in text
     assert "U0 Warrior / Attacker" in text
+    assert "UNIT DETAIL (DISPLAY ONLY)" in text
     assert "LAST ACTION\nNone" in text
     assert "EVENTS\nNone" in text
     assert "wall" not in text.lower()

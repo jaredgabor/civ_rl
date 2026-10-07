@@ -127,7 +127,10 @@ EndTurn(side)
 illegal action without mutation. A successful action returns an event with
 enough before/after data to explain movement, damage, death, capture, turn
 progress, and terminal outcome. The future Gym wrapper alone translates these
-to a discrete encoding and action mask.
+to a discrete encoding and action mask. Every non-`EndTurn` action includes its
+unit ID. Recompute the mask after each action over all eligible units; there is
+no unit-selection phase or forced unit order. A unit can move, another unit can
+act, and the first unit can act again if it still has movement or attack budget.
 
 ## Initial vertical slice
 
