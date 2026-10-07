@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "traces": {
+    "initial-victory": {
+      "scenario": "initial-siege",
+      "version": 1,
+      "seed": 7,
+      "actions": [
+        ["move",0,[3,2]],
+        ["melee_attack",0,"city",0],
+        ["move",1,[4,3]],
+        ["melee_attack",1,"city",0],
+        ["move",2,[2,3]],
+        ["ranged_attack",2,"city",0],
+        ["end_turn",1],
+        ["ranged_attack",2,"city",0],
+        ["end_turn",1],
+        ["melee_attack",0,"city",0],
+        ["ranged_attack",2,"city",0],
+        ["melee_attack",1,"city",0]
+      ],
+      "events": [
+        ["moved",0,0,[3,1],[3,2],1,2,1],
+        ["damaged",1,"city",0,25,100,75],
+        ["damaged",1,"unit",0,37,100,63],
+        ["moved",2,1,[4,2],[4,3],1,2,1],
+        ["damaged",3,"city",0,25,75,50],
+        ["damaged",3,"unit",1,37,100,63],
+        ["moved",4,2,[2,2],[2,3],1,2,1],
+        ["damaged",5,"city",0,20,50,30],
+        ["healed",6,"city",0,10,30,40],
+        ["turn_advanced",6,1,2],
+        ["damaged",7,"city",0,20,40,20],
+        ["healed",8,"unit",0,10,63,73],
+        ["healed",8,"unit",1,10,63,73],
+        ["healed",8,"city",0,10,20,30],
+        ["turn_advanced",8,2,3],
+        ["damaged",9,"city",0,25,30,5],
+        ["damaged",9,"unit",0,37,73,36],
+        ["damaged",10,"city",0,5,5,0],
+        ["damaged",11,"city",0,0,0,0],
+        ["damaged",11,"unit",1,37,73,36],
+        ["captured",11,0,1,[3,3]],
+        ["terminated",11,"city_captured"]
+      ],
+      "final": {
+        "turn": 3,
+        "turn_limit": 20,
+        "outcome": "city_captured",
+        "units": [
+          {"id":0,"owner":1,"kind":1,"position":[3,2],"hp":36,"max_hp":100,"movement_remaining":0,"moved":false,"attacked":true,"alive":true},
+          {"id":1,"owner":1,"kind":1,"position":[3,3],"hp":36,"max_hp":100,"movement_remaining":0,"moved":false,"attacked":true,"alive":true},
+          {"id":2,"owner":1,"kind":2,"position":[2,3],"hp":80,"max_hp":80,"movement_remaining":0,"moved":false,"attacked":true,"alive":true}
+        ],
+        "cities": [
+          {"id":0,"owner":2,"position":[3,3],"hp":0,"max_hp":100,"active":false}
+        ]
+      }
+    },
+    "melee-only-defeat": {
+      "scenario": "melee-only-defeat",
+      "version": 1,
+      "seed": 7,
+      "actions": [
+        ["melee_attack",0,"city",0],
+        ["end_turn",1],
+        ["melee_attack",0,"city",0],
+        ["end_turn",1],
+        ["melee_attack",0,"city",0]
+      ],
+      "events": [
+        ["damaged",0,"city",0,25,100,75],
+        ["damaged",0,"unit",0,37,100,63],
+        ["healed",1,"city",0,10,75,85],
+        ["turn_advanced",1,1,2],
+        ["damaged",2,"city",0,25,85,60],
+        ["damaged",2,"unit",0,37,63,26],
+        ["healed",3,"city",0,10,60,70],
+        ["turn_advanced",3,2,3],
+        ["damaged",4,"city",0,25,70,45],
+        ["damaged",4,"unit",0,26,26,0],
+        ["died",4,0,[3,2]],
+        ["terminated",4,"attackers_destroyed"]
+      ],
+      "final": {
+        "turn": 3,
+        "turn_limit": 20,
+        "outcome": "attackers_destroyed",
+        "units": [
+          {"id":0,"owner":1,"kind":1,"position":[3,2],"hp":0,"max_hp":100,"movement_remaining":0,"moved":false,"attacked":true,"alive":false}
+        ],
+        "cities": [
+          {"id":0,"owner":2,"position":[3,3],"hp":45,"max_hp":100,"active":true}
+        ]
+      }
+    },
+    "initial-timeout": {
+      "scenario": "initial-siege",
+      "version": 1,
+      "seed": 7,
+      "actions": [
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1],
+        ["end_turn",1]
+      ],
+      "events": [
+        ["turn_advanced",0,1,2],
+        ["turn_advanced",1,2,3],
+        ["turn_advanced",2,3,4],
+        ["turn_advanced",3,4,5],
+        ["turn_advanced",4,5,6],
+        ["turn_advanced",5,6,7],
+        ["turn_advanced",6,7,8],
+        ["turn_advanced",7,8,9],
+        ["turn_advanced",8,9,10],
+        ["turn_advanced",9,10,11],
+        ["turn_advanced",10,11,12],
+        ["turn_advanced",11,12,13],
+        ["turn_advanced",12,13,14],
+        ["turn_advanced",13,14,15],
+        ["turn_advanced",14,15,16],
+        ["turn_advanced",15,16,17],
+        ["turn_advanced",16,17,18],
+        ["turn_advanced",17,18,19],
+        ["turn_advanced",18,19,20],
+        ["turn_advanced",19,20,null],
+        ["terminated",19,"turn_limit"]
+      ],
+      "final": {
+        "turn": 20,
+        "turn_limit": 20,
+        "outcome": "turn_limit",
+        "units": [
+          {"id":0,"owner":1,"kind":1,"position":[3,1],"hp":100,"max_hp":100,"movement_remaining":2,"moved":false,"attacked":false,"alive":true},
+          {"id":1,"owner":1,"kind":1,"position":[4,2],"hp":100,"max_hp":100,"movement_remaining":2,"moved":false,"attacked":false,"alive":true},
+          {"id":2,"owner":1,"kind":2,"position":[2,2],"hp":80,"max_hp":80,"movement_remaining":2,"moved":false,"attacked":false,"alive":true}
+        ],
+        "cities": [
+          {"id":0,"owner":2,"position":[3,3],"hp":100,"max_hp":100,"active":true}
+        ]
+      }
+    }
+  }
+}

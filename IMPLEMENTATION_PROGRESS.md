@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: C — deterministic siege engine (in progress).
+Current milestone: C — deterministic siege engine (complete).
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -14,7 +14,8 @@ Current milestone: C — deterministic siege engine (in progress).
 | T08 | Complete | Focused pytest: 18 passed; full pytest: 87 passed; Ruff lint/format and diff check passed. | One-hex resolver uses T07's shared movement quote, emits a before/after event, and leaves rejected actions unchanged; full-budget river crossing consumes all MP. |
 | T09 | Complete | Focused pytest: 17 passed; full pytest: 104 passed; Ruff lint/format and diff check passed. | Capped exponential damage with half-up rounding; simultaneous melee retaliation, ranged no-retaliation, zero-HP persistence, and living capture-capable melee-only capture. |
 | T10 | Complete | Focused pytest: 17 passed; full pytest: 121 passed; Ruff lint/format and diff check passed. | Validated one-city scenario specification and atomic Game facade; idle-unit/city healing, turn reset, immediate capture/all-dead outcomes, turn-20 timeout, reproducible reset/events. |
+| T11 | Complete | Focused pytest: 9 passed; full pytest: 130 passed; Ruff lint/format, diff check, and runnable victory example passed. | Frozen 6×6 two-warrior/one-slinger benchmark; versioned named traces and golden action/event/final-state summaries; victory turn 3, melee-only defeat turn 3, timeout turn 20; separate river/terrain and archer LoS fixtures. |
 
 Current blockers: None.
 
-Next ticket: T11 (Milestone C).
+Next ticket: T12 (Milestone D). Do not start until the user asks to continue.
