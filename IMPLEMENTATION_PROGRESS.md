@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: B — mutable state and legal actions (complete).
+Current milestone: C — deterministic siege engine (in progress).
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -11,7 +11,8 @@ Current milestone: B — mutable state and legal actions (complete).
 | T05 | Complete | Focused pytest: 8 passed; full pytest: 42 passed; Ruff lint/format and diff check passed. | Stable array-backed IDs, immutable views, bounded HP, per-turn reset, persistent zero-HP city; removed prototype garrison/strength logic. |
 | T06 | Complete | Focused pytest: 19 passed; full pytest: 61 passed; Ruff lint/format and diff check passed. | State owns copies of map/entities, preserves seeded RNG across copies, derives occupancy, validates bounds/uniqueness/HP/terminal consistency, and exports immutable snapshots. |
 | T07 | Complete | Focused pytest: 8 passed; full pytest: 69 passed; Ruff lint/format and diff check passed. | Typed immutable actions/events, pure legal discovery, city-only attacks, fixed-order action list, and shared river movement quote; full-movement river exception requires no prior move. |
+| T08 | Complete | Focused pytest: 18 passed; full pytest: 87 passed; Ruff lint/format and diff check passed. | One-hex resolver uses T07's shared movement quote, emits a before/after event, and leaves rejected actions unchanged; full-budget river crossing consumes all MP. |
 
 Current blockers: None.
 
-Next ticket: T08 (Milestone C). Do not start until the user asks to continue.
+Next ticket: T09 (Milestone C).
