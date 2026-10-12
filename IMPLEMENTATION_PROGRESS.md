@@ -32,7 +32,8 @@ and diff check passed.
 | --- | --- | --- | --- |
 | R01 | Complete | Focused: 13 passed; full: 170 passed; Ruff lint/format and diff review passed. Library-only masked PPO smoke test updates finite CPU parameters. | Optional `rl` group locked: Gymnasium 1.4.0, SB3/Contrib 2.9.0, Torch 2.14.1, TensorBoard 2.21.0. Existing Python/NumPy retained. Versioned shared config; approved intrinsic turn-20 terminal failure reconciled with T10. |
 | R02 | Complete | Focused: 20 passed; full: 190 passed; Ruff lint/format and diff review passed. | 115 fixed action slots, exact engine-derived mask, fresh 35-value float32 observations, canonical-scenario validation. Tested exhaustive ID round trips, victory masks, dead slots, exhausted units, zero-HP uncaptured city, and 0 → 2 → 0 interleaving. |
+| R03 | Complete | Focused: 8 passed; full: 198 passed; Gymnasium and SB3 checkers, Ruff lint/format, and diff review passed. | Gymnasium adapter with reproducible independent games, mask-only invalid-request fallback, terminal deadline, headless RGB; task/potential reward decomposition. Golden transition equivalence, telescoping shaping, zero-HP/capture, healing, internal all-dead fixture, and vectorized auto-reset verified. |
 
 Current blockers: None.
 
-Next ticket: R03. Authorized boundary: R04; no Civ-RL training runs in this milestone.
+Next ticket: R04. Authorized boundary: R04; no Civ-RL training runs in this milestone.

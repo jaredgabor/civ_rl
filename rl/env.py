@@ -1,0 +1,141 @@
+"""Gymnasium boundary for the canonical, fully observed initial siege."""
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from engine.game import Game
+from engine.scenarios import InitialSiegeScenario, ScenarioSpec
+from engine.types import Outcome
+from rl.actions import ACTION_COUNT, action_mask, decode_action, normalize_action_id
+from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.observation import OBSERVATION_SIZE, encode_observation, validate_scenario
+from rl.rewards import transition_reward
+
+MAX_LEGAL_ACTIONS = 140
+
+
+class CivSiegeEnv(gym.Env[np.ndarray, int]):
+    """One step is one action for any unit, or a global EndTurn."""
+
+    metadata = {"render_modes": ["rgb_array"], "render_fps": 4}
+
+    def __init__(
+        self,
+        *,
+        scenario: ScenarioSpec | None = None,
+        config: AgentConfig = AgentConfig(),
+        render_mode: str | None = None,
+    ) -> None:
+        super().__init__()
+        scenario = InitialSiegeScenario() if scenario is None else scenario
+        validate_scenario(scenario)
+        if render_mode not in (None, "rgb_array"):
+            raise ValueError("render_mode must be None or 'rgb_array'")
+        self.config = config
+        self.render_mode = render_mode
+        self.game = Game(scenario)
+        self.action_space = spaces.Discrete(ACTION_COUNT)
+        self.observation_space = spaces.Box(0.0, 1.0, (OBSERVATION_SIZE,), np.float32)
+        self._ready = False
+        self._renderer = None
+        self._last_action = None
+        self._last_events = ()
+
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        if options:
+            raise ValueError("initial-siege v1 has no reset options")
+        if seed is not None:
+            validate_seed(seed)
+        super().reset(seed=seed)
+        engine_seed = (
+            seed if seed is not None else int(self.np_random.integers(0, 2**32))
+        )
+        self.game.reset(seed=engine_seed)
+        self._ready = True
+        self._last_action, self._last_events = None, ()
+        return encode_observation(self.game.snapshot()), self._info()
+
+    def _require_reset(self) -> None:
+        if not self._ready:
+            raise RuntimeError("reset the environment before using it")
+
+    def _info(
+        self,
+        *,
+        action_id=None,
+        invalid_action=False,
+        task_reward=0.0,
+        shaping_reward=0.0,
+    ) -> dict:
+        outcome = self.game.state.outcome
+        return {
+            "engine_seed": self.game.seed,
+            "scenario": self.game.scenario.name,
+            "scenario_version": self.game.scenario.version,
+            "contract_versions": contract_versions(),
+            "turn": self.game.state.turn,
+            "action_count": len(self.game.actions),
+            "action_id": action_id,
+            "outcome": None if outcome is None else outcome.value,
+            "is_success": outcome == Outcome.CITY_CAPTURED,
+            "invalid_action": invalid_action,
+            "task_reward": float(task_reward),
+            "shaping_reward": float(shaping_reward),
+            "events": () if invalid_action else self._last_events,
+        }
+
+    def action_masks(self) -> np.ndarray:
+        self._require_reset()
+        return action_mask(self.game)
+
+    def step(self, action: int):
+        self._require_reset()
+        if self.game.state.outcome is not None:
+            raise RuntimeError("episode has terminated; reset before another step")
+        action_id = normalize_action_id(action)
+        before = self.game.snapshot()
+        if not self.action_masks()[action_id]:
+            return (
+                encode_observation(before),
+                -1.0,
+                False,
+                False,
+                self._info(action_id=action_id, invalid_action=True, task_reward=-1.0),
+            )
+        decoded = decode_action(action_id)
+        events = self.game.apply(decoded)
+        self._last_action, self._last_events = decoded, events
+        after = self.game.snapshot()
+        reward = transition_reward(before, after, self.config)
+        if len(self.game.actions) > MAX_LEGAL_ACTIONS:
+            raise RuntimeError("legal episode exceeded the 140-action bound")
+        return (
+            encode_observation(after),
+            reward.total,
+            after.outcome is not None,
+            False,
+            self._info(
+                action_id=action_id,
+                task_reward=reward.task,
+                shaping_reward=reward.shaping,
+            ),
+        )
+
+    def render(self):
+        self._require_reset()
+        if self.render_mode is None:
+            return None
+        if self._renderer is None:
+            from render.debug_renderer import DebugRenderer
+
+            self._renderer = DebugRenderer()
+        return self._renderer.render_rgb_array(
+            self.game.snapshot(),
+            last_action=self._last_action,
+            events=self._last_events,
+        )
+
+    def close(self) -> None:
+        self._renderer = None
+        self._ready = False
