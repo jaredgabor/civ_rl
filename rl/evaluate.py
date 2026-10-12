@@ -1,0 +1,434 @@
+"""Masked baseline evaluation, seed banks, selection metrics, and replay export."""
+
+import argparse
+import hashlib
+import json
+import math
+import platform
+import subprocess
+from collections import Counter
+from dataclasses import asdict, dataclass
+from importlib.metadata import version
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+
+from debug.formatting import format_action, format_event, format_snapshot
+from engine.game import Game
+from engine.traces import INITIAL_VICTORY_TRACE
+from engine.types import Outcome
+from replay.record import ReplayPlayer, ReplayRecord, record_game
+from rl.actions import normalize_action_id
+from rl.baselines import (
+    Policy,
+    RandomLegalPolicy,
+    ScriptedPolicy,
+    UntrainedPolicy,
+    cpu_threads,
+    preserve_random_state,
+    seed_sampling,
+)
+from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.env import MAX_LEGAL_ACTIONS, CivSiegeEnv
+
+SEED_BANKS = {
+    "smoke": tuple(range(30_000, 30_005)),
+    "validation": tuple(range(10_000, 10_050)),
+    "final": tuple(range(20_000, 20_200)),
+}
+SEED_BANK_VERSION = 1
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeMetrics:
+    sampling_seed: int
+    engine_seed: int
+    outcome: str
+    turn: int
+    action_count: int
+    task_return: float
+    shaping_return: float
+    total_return: float
+    discounted_task_return: float
+    discounted_shaping_return: float
+    alive_attackers: int
+    unit_hp: tuple[int, ...]
+    city_hp: int
+    zero_hp_uncaptured: bool
+    reached_zero_hp_uncaptured: bool
+    action_sequence_sha256: str
+
+
+def wilson_interval(successes: int, episodes: int) -> tuple[float, float]:
+    if (
+        type(episodes) is not int
+        or episodes <= 0
+        or type(successes) is not int
+        or not 0 <= successes <= episodes
+    ):
+        raise ValueError(
+            "Wilson counts require 0 <= successes <= episodes and episodes > 0"
+        )
+    z = 1.959963984540054
+    fraction = successes / episodes
+    denominator = 1 + z * z / episodes
+    center = (fraction + z * z / (2 * episodes)) / denominator
+    radius = (
+        z
+        * math.sqrt(fraction * (1 - fraction) / episodes + z * z / (4 * episodes**2))
+        / denominator
+    )
+    return (
+        0.0 if successes == 0 else max(0.0, center - radius),
+        1.0 if successes == episodes else min(1.0, center + radius),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationReport:
+    policy: str
+    deterministic: bool
+    config: AgentConfig
+    episodes: tuple[EpisodeMetrics, ...]
+    elapsed_seconds: float
+    replays: dict[str, ReplayRecord]
+    sidecars: dict[str, dict]
+
+    @property
+    def summary(self) -> dict:
+        captures = [
+            item
+            for item in self.episodes
+            if item.outcome == Outcome.CITY_CAPTURED.value
+        ]
+        count = len(self.episodes)
+        return {
+            "policy": self.policy,
+            "mode": "deterministic" if self.deterministic else "stochastic",
+            "episodes": count,
+            "captures": len(captures),
+            "capture_rate": len(captures) / count,
+            "capture_rate_wilson95": None
+            if self.deterministic
+            else list(wilson_interval(len(captures), count)),
+            "outcomes": dict(Counter(item.outcome for item in self.episodes)),
+            "mean_capture_turn": None
+            if not captures
+            else float(np.mean([item.turn for item in captures])),
+            "mean_actions": float(
+                np.mean([item.action_count for item in self.episodes])
+            ),
+            "mean_task_return": float(
+                np.mean([item.task_return for item in self.episodes])
+            ),
+            "mean_shaping_return": float(
+                np.mean([item.shaping_return for item in self.episodes])
+            ),
+            "mean_total_return": float(
+                np.mean([item.total_return for item in self.episodes])
+            ),
+            "invalid_actions": 0,  # Invalid requests raise; never hide them in averages.
+            "elapsed_seconds": self.elapsed_seconds,
+            "actions_per_second": sum(item.action_count for item in self.episodes)
+            / self.elapsed_seconds,
+        }
+
+    def to_dict(self) -> dict:
+        return {
+            "evaluation_version": 1,
+            "contract_versions": contract_versions(),
+            "seed_bank_version": SEED_BANK_VERSION,
+            "config": self.config.to_dict(),
+            "summary": self.summary,
+            "episodes": [asdict(item) for item in self.episodes],
+            "representative_replays": {
+                key: record.digest for key, record in self.replays.items()
+            },
+        }
+
+
+def selection_score(
+    deterministic: EvaluationReport, stochastic: EvaluationReport
+) -> tuple:
+    """Rank by deterministic win, then stochastic wins, then capture turns."""
+    if (
+        not deterministic.deterministic
+        or len(deterministic.episodes) != 1
+        or stochastic.deterministic
+    ):
+        raise ValueError(
+            "selection requires one deterministic rollout and a stochastic bank"
+        )
+    if (
+        deterministic.policy != stochastic.policy
+        or deterministic.config != stochastic.config
+    ):
+        raise ValueError(
+            "selection reports must describe the same policy and configuration"
+        )
+    det, sampled = deterministic.summary, stochastic.summary
+    turns = sampled["mean_capture_turn"]
+    return (
+        det["captures"],
+        sampled["capture_rate"],
+        -math.inf if turns is None else -turns,
+    )
+
+
+def evaluate(
+    policy: Policy,
+    *,
+    sampling_seeds: tuple[int, ...] = SEED_BANKS["validation"],
+    deterministic: bool = False,
+    config: AgentConfig = AgentConfig(),
+    engine_seed: int = 0,
+) -> EvaluationReport:
+    """Evaluate on a private environment, restoring caller RNGs even on error."""
+    validate_seed(engine_seed)
+    if not sampling_seeds or len(set(sampling_seeds)) != len(sampling_seeds):
+        raise ValueError("sampling seeds must be nonempty and unique")
+    for seed in sampling_seeds:
+        validate_seed(seed)
+    if deterministic and len(sampling_seeds) != 1:
+        raise ValueError("use one deterministic rollout on this fixed scenario")
+    if isinstance(policy, UntrainedPolicy) and policy.config != config:
+        raise ValueError("policy and evaluation config must match")
+    episodes, replays, sidecars = [], {}, {}
+    started = perf_counter()
+    env = CivSiegeEnv(config=config)
+    try:
+        with preserve_random_state(), cpu_threads(config.torch_threads):
+            for seed in sampling_seeds:
+                seed_sampling(seed)
+                rng = np.random.default_rng(seed)
+                observation, _ = env.reset(seed=engine_seed)
+                reference = (
+                    Game(INITIAL_VICTORY_TRACE.scenario, seed=engine_seed)
+                    if isinstance(policy, ScriptedPolicy)
+                    else None
+                )
+                reward_steps = []
+                reached_zero_hp_uncaptured = False
+                for step in range(MAX_LEGAL_ACTIONS):
+                    mask = env.action_masks()
+                    if not mask.any():
+                        raise RuntimeError("live evaluation state has no legal actions")
+                    action_id = normalize_action_id(
+                        policy.choose(
+                            observation.copy(),
+                            mask.copy(),
+                            step=step,
+                            deterministic=deterministic,
+                            rng=rng,
+                        )
+                    )
+                    if not mask[action_id]:
+                        raise RuntimeError(
+                            f"{policy.label} requested masked action {action_id} at step {step}"
+                        )
+                    observation, reward, terminated, truncated, info = env.step(
+                        action_id
+                    )
+                    reached_zero_hp_uncaptured |= bool(
+                        observation[32] == 0 and observation[33] == 1
+                    )
+                    if info["invalid_action"] or truncated:
+                        raise RuntimeError(
+                            "evaluation produced an invalid request or unexpected truncation"
+                        )
+                    if reference is not None:
+                        expected_action = INITIAL_VICTORY_TRACE.actions[step]
+                        expected_events = reference.apply(expected_action)
+                        if (
+                            env.game.actions[-1] != expected_action
+                            or info["events"] != expected_events
+                            or env.game.snapshot() != reference.snapshot()
+                        ):
+                            raise RuntimeError(
+                                f"scripted wrapper/engine divergence at step {step}"
+                            )
+                    reward_steps.append(
+                        {
+                            "engine_action_index": step,
+                            "action_id": action_id,
+                            "task_reward": info["task_reward"],
+                            "shaping_reward": info["shaping_reward"],
+                            "reward": reward,
+                        }
+                    )
+                    if terminated:
+                        break
+                else:
+                    raise RuntimeError(
+                        "evaluation did not terminate within 140 legal actions"
+                    )
+                snapshot = env.game.snapshot()
+                city = snapshot.cities[0]
+                task_return = sum(item["task_reward"] for item in reward_steps)
+                shaping_return = sum(item["shaping_reward"] for item in reward_steps)
+                episodes.append(
+                    EpisodeMetrics(
+                        seed,
+                        engine_seed,
+                        snapshot.outcome.value,
+                        snapshot.turn,
+                        len(reward_steps),
+                        task_return,
+                        shaping_return,
+                        task_return + shaping_return,
+                        sum(
+                            config.gamma**i * item["task_reward"]
+                            for i, item in enumerate(reward_steps)
+                        ),
+                        sum(
+                            config.gamma**i * item["shaping_reward"]
+                            for i, item in enumerate(reward_steps)
+                        ),
+                        sum(unit.alive for unit in snapshot.units),
+                        tuple(unit.hp for unit in snapshot.units),
+                        city.hp,
+                        city.hp == 0 and city.active,
+                        reached_zero_hp_uncaptured,
+                        hashlib.sha256(
+                            json.dumps(
+                                [item["action_id"] for item in reward_steps]
+                            ).encode()
+                        ).hexdigest(),
+                    )
+                )
+                # Keep the first example of each outcome, not the most flattering one.
+                if snapshot.outcome.value not in replays:
+                    key = snapshot.outcome.value
+                    record = record_game(env.game)
+                    replays[key] = record
+                    sidecars[key] = {
+                        "replay_digest": record.digest,
+                        "contract_versions": contract_versions(),
+                        "config": config.to_dict(),
+                        "policy": policy.label,
+                        "sampling_seed": seed,
+                        "engine_seed": engine_seed,
+                        "deterministic": deterministic,
+                        "steps": reward_steps,
+                    }
+    finally:
+        env.close()
+    return EvaluationReport(
+        policy.label,
+        deterministic,
+        config,
+        tuple(episodes),
+        perf_counter() - started,
+        replays,
+        sidecars,
+    )
+
+
+def save_report(
+    report: EvaluationReport, directory: str | Path, *, render: bool = False
+) -> Path:
+    """Create a new run directory; preserve any earlier experiment at that path."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=False)
+    root = Path(__file__).resolve().parents[1]
+
+    def git_output(*args):
+        result = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, text=True, check=False
+        )
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    data = report.to_dict()
+    data["provenance"] = {
+        "git_commit": git_output("rev-parse", "HEAD"),
+        "git_status": git_output("status", "--short"),
+        "uv_lock_sha256": hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest(),
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "packages": {
+            name: version(name)
+            for name in (
+                "numpy",
+                "gymnasium",
+                "stable-baselines3",
+                "sb3-contrib",
+                "torch",
+            )
+        },
+    }
+    (directory / "report.json").write_text(
+        json.dumps(data, indent=2, allow_nan=False) + "\n"
+    )
+    for key, record in report.replays.items():
+        record.save(directory / f"{key}.json")
+        (directory / f"{key}.rl.json").write_text(
+            json.dumps(report.sidecars[key], indent=2, allow_nan=False) + "\n"
+        )
+        player = ReplayPlayer(record)
+        lines = [format_snapshot(player.frame().snapshot)]
+        renderer = None
+        if render:
+            from render.debug_renderer import DebugRenderer
+
+            renderer = DebugRenderer()
+            renderer.save_png(player.frame().snapshot, directory / f"{key}-opening.png")
+        for _ in record.actions:
+            frame = player.step()
+            lines.append(f"Action {frame.index - 1}: {format_action(frame.action)}")
+            lines.extend(format_event(event) for event in frame.events)
+            lines.append(format_snapshot(frame.snapshot))
+        (directory / f"{key}.txt").write_text("\n".join(lines) + "\n")
+        if renderer is not None:
+            frame = player.frame()
+            renderer.save_png(
+                frame.snapshot,
+                directory / f"{key}-final.png",
+                last_action=frame.action,
+                events=frame.events,
+            )
+    return directory
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Evaluate a Civ-RL baseline without training"
+    )
+    parser.add_argument(
+        "--baseline", choices=("scripted", "random", "untrained"), required=True
+    )
+    parser.add_argument("--mode", choices=("deterministic", "stochastic"))
+    parser.add_argument("--bank", choices=tuple(SEED_BANKS), default="validation")
+    parser.add_argument("--model-seed", type=int, default=0)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--render", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        if args.render and args.output is None:
+            raise ValueError("--render requires --output")
+        config = AgentConfig()
+        if args.baseline == "scripted":
+            policy = ScriptedPolicy()
+        elif args.baseline == "random":
+            policy = RandomLegalPolicy()
+        else:
+            policy = UntrainedPolicy(seed=args.model_seed, config=config)
+        mode = args.mode or (
+            "deterministic" if args.baseline == "scripted" else "stochastic"
+        )
+        deterministic = mode == "deterministic"
+        seeds = SEED_BANKS[args.bank][:1] if deterministic else SEED_BANKS[args.bank]
+        report = evaluate(
+            policy, sampling_seeds=seeds, deterministic=deterministic, config=config
+        )
+        if args.output is not None:
+            save_report(report, args.output, render=args.render)
+        print(json.dumps(report.summary, indent=2, allow_nan=False))
+        return 0
+    except (ValueError, RuntimeError, OSError) as error:
+        print(f"Evaluation error: {error}")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

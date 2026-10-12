@@ -410,7 +410,8 @@ tests/
 outputs/rl/        # ignored experiment artifacts
 ```
 
-Illustrative CLI targets after implementation (these modules do not exist yet):
+CLI targets (`rl.evaluate --baseline` is implemented through R04; training and
+checkpoint loading below remain R05 work):
 
 ```sh
 uv run --locked --group rl python -m rl.evaluate --baseline scripted

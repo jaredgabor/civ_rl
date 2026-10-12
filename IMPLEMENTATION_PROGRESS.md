@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: RL R01–R04 — environment and baseline evaluation (in progress).
+Current milestone: RL R01–R04 — environment and baseline evaluation (complete).
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -33,7 +33,9 @@ and diff check passed.
 | R01 | Complete | Focused: 13 passed; full: 170 passed; Ruff lint/format and diff review passed. Library-only masked PPO smoke test updates finite CPU parameters. | Optional `rl` group locked: Gymnasium 1.4.0, SB3/Contrib 2.9.0, Torch 2.14.1, TensorBoard 2.21.0. Existing Python/NumPy retained. Versioned shared config; approved intrinsic turn-20 terminal failure reconciled with T10. |
 | R02 | Complete | Focused: 20 passed; full: 190 passed; Ruff lint/format and diff review passed. | 115 fixed action slots, exact engine-derived mask, fresh 35-value float32 observations, canonical-scenario validation. Tested exhaustive ID round trips, victory masks, dead slots, exhausted units, zero-HP uncaptured city, and 0 → 2 → 0 interleaving. |
 | R03 | Complete | Focused: 8 passed; full: 198 passed; Gymnasium and SB3 checkers, Ruff lint/format, and diff review passed. | Gymnasium adapter with reproducible independent games, mask-only invalid-request fallback, terminal deadline, headless RGB; task/potential reward decomposition. Golden transition equivalence, telescoping shaping, zero-HP/capture, healing, internal all-dead fixture, and vectorized auto-reset verified. |
+| R04 | Complete | Focused: 7 passed; full: 205 passed, no skips; Ruff lint/format and diff review passed. Without RL packages: 189 passed, 3 skipped; RL group restored. Fresh-process replay and rendered CLI verified. | Masked scripted/random/untrained baselines, isolated seeded evaluation, capture-based checkpoint ranking, metrics and digest-linked replay sidecars. Script captures on turn 3; random and untrained sampled baselines each capture 0/50; zero invalid requests. See `RL_BASELINE_REPORT.md`. |
 
 Current blockers: None.
 
-Next ticket: R04. Authorized boundary: R04; no Civ-RL training runs in this milestone.
+Next ticket: R05, awaiting authorization. Stopped at the requested R04 boundary;
+no Civ-RL policy training runs in this milestone.
