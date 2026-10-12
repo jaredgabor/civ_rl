@@ -399,8 +399,9 @@ deterministic episode.
 - Define Game.reset from a validated scenario specification in this ticket;
   tests use tiny fixtures. T11 supplies the named benchmark, not this API.
 - End episodes on capture, every attacking unit dead, or the 20-turn limit.
-  Keep distinct outcome reasons: timeout is a scenario loss but the later Gym
-  wrapper maps the time limit to truncation, not a natural termination.
+  Keep distinct outcome reasons: timeout is a scenario loss. The approved RL
+  plan maps this intrinsic 20-turn deadline to terminal failure (with time
+  observed), reserving truncation for external interruptions.
 - Emit events in an unambiguous sequence, including end/start turn, healing,
   terminal outcome, and the parent action identifier.
 

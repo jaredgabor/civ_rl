@@ -14,6 +14,13 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.16.10",
 ]
+rl = [
+    "gymnasium>=1.4.0",
+    "sb3-contrib>=2.9.0",
+    "stable-baselines3>=2.9.0",
+    "tensorboard>=2.21.0",
+    "torch>=2.14.1",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -22,7 +29,7 @@ pythonpath = ["."]
 [tool.ruff]
 target-version = "py313"
 line-length = 88
-include = ["debug/**/*.py", "engine/**/*.py", "render/**/*.py", "replay/**/*.py", "tests/**/*.py"]
+include = ["debug/**/*.py", "engine/**/*.py", "render/**/*.py", "replay/**/*.py", "rl/**/*.py", "tests/**/*.py"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]

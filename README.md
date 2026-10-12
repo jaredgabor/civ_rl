@@ -6,6 +6,12 @@ The deterministic siege engine, first 6×6 benchmark, visualization, and replay 
 
 Set up the locked environment with `uv sync --locked`. Run tests with `uv run --locked pytest`, lint with `uv run --locked ruff check .`, and check formatting with `uv run --locked ruff format --check .`.
 
+The optional RL tools use `uv sync --locked --group rl`. For RL work, include
+`--group rl` in test and Ruff commands, e.g. `uv run --locked --group rl pytest`.
+The lockfile currently resolves Gymnasium 1.4.0, SB3/SB3-Contrib 2.9.0,
+PyTorch 2.14.1, and TensorBoard 2.21.0 on the existing Python 3.13 environment.
+The approved [RL plan](RL_IMPLEMENTATION_PLAN.md) defines this phase.
+
 Run the verified victory script with `uv run --locked python -m debug.cli --trace initial-victory`. It prints the opening state and every action, event, and resulting state. `--trace melee-only-defeat` and `--trace initial-timeout` select the other named scripts. For a custom action list, use `--actions path/to/actions.json --scenario initial-siege`; the JSON file is an array of objects such as `{"kind":"move","unit_id":0,"destination":[3,2]}`.
 
 For a headless visual frame, `DebugRenderer` in `render.debug_renderer` accepts a `Game.snapshot()` plus optional last action/events. `render_rgb_array(snapshot)` returns a `uint8` RGB array shaped `(height, width, 3)` (default 700×1100×3). `save_png(snapshot, path)` writes only to an explicit caller-supplied `.png` path; no render method opens a window or saves by default. RL integration remains a later milestone.

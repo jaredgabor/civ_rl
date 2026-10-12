@@ -6,3 +6,4 @@
 - Add tests for behavior and invariants, especially deterministic outcomes and unchanged state after invalid actions. Keep render outputs out of Git.
 - Record completed tickets, validation, decisions, blockers, and next work in `IMPLEMENTATION_PROGRESS.md` after each ticket.
 - Preserve unrelated user changes. Ask about gameplay decisions that materially change the agreed rules; do not silently expand v1 into deferred mechanics.
+- RL work follows the approved `RL_IMPLEMENTATION_PLAN.md` in R-ticket order. Use `uv run --locked --group rl` for full tests and Ruff so the optional training dependencies stay installed. Stop at the requested R-ticket boundary.

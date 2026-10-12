@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: E — replay and RL handoff (complete).
+Current milestone: RL R01–R04 — environment and baseline evaluation (in progress).
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -26,9 +26,12 @@ including unit 0 → unit 2 → unit 0 movement within one turn; the integration
 test covers this exact sequence. Full validation: 148 tests, Ruff lint/format,
 and diff check passed.
 
-Current blockers: None. Open RL-handoff risks and performance context are in
-`ENGINE_READINESS.md`.
+## RL progress
 
-Next work: agree on the Gymnasium observation, fixed unit-specific action
-catalog/mask, reward, and terminal/truncated mapping. Do not start the RL
-wrapper until the user asks to continue.
+| Ticket | Status | Validation | Decision or note |
+| --- | --- | --- | --- |
+| R01 | Complete | Focused: 13 passed; full: 170 passed; Ruff lint/format and diff review passed. Library-only masked PPO smoke test updates finite CPU parameters. | Optional `rl` group locked: Gymnasium 1.4.0, SB3/Contrib 2.9.0, Torch 2.14.1, TensorBoard 2.21.0. Existing Python/NumPy retained. Versioned shared config; approved intrinsic turn-20 terminal failure reconciled with T10. |
+
+Current blockers: None.
+
+Next ticket: R02. Authorized boundary: R04; no Civ-RL training runs in this milestone.
