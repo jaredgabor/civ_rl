@@ -1,7 +1,7 @@
 # R04 baseline report
 
-Measured on 2026-10-12, before training a Civ-RL policy. R01–R04 are complete;
-R05 (the training harness) has not started.
+Measured on 2026-10-12 before the R05 training smoke run. This report records
+the R04 review baseline; R05 subsequently added the training harness.
 
 ## Results
 
@@ -88,6 +88,7 @@ retains the first replay for each observed outcome, not a hand-picked example.
   The RL group was subsequently restored.
 - The scripted capture frame was visually inspected.
 
-Review the observation/action contract, reward and terminal semantics, and
-these baseline results before authorizing R05. No Civ-RL policy has been
-trained; R01's parameter-update smoke test used a library-provided toy environment.
+These baseline results were reviewed before R05. No Civ-RL policy had been
+trained when they were measured; R01's parameter-update smoke test used a
+library-provided toy environment. The later R05 smoke run is recorded in
+`IMPLEMENTATION_PROGRESS.md` and is too short to establish learning.

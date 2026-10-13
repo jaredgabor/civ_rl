@@ -410,13 +410,13 @@ tests/
 outputs/rl/        # ignored experiment artifacts
 ```
 
-CLI targets (`rl.evaluate --baseline` is implemented through R04; training and
-checkpoint loading below remain R05 work):
+CLI targets (`rl.evaluate --baseline` was implemented through R04; training and
+checkpoint evaluation were added in R05):
 
 ```sh
 uv run --locked --group rl python -m rl.evaluate --baseline scripted
-uv run --locked --group rl python -m rl.train --seed 0 --steps 10000
-uv run --locked --group rl python -m rl.evaluate --model outputs/rl/<run-id>/best.zip
+uv run --locked --group rl python -m rl.train --seed 0 --steps 10000 --output outputs/rl/<run-id>
+uv run --locked --group rl python -m rl.evaluate --model outputs/rl/<run-id>/checkpoints/selected.zip
 ```
 
 ## 10. If learning stalls

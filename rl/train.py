@@ -1,0 +1,464 @@
+"""Bounded, masked PPO training on the canonical Civ-RL benchmark."""
+
+import argparse
+import csv
+import hashlib
+import json
+import math
+import platform
+import subprocess
+from collections import deque
+from dataclasses import dataclass
+from importlib.metadata import version
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+import torch
+from sb3_contrib import MaskablePPO
+from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.logger import configure
+from stable_baselines3.common.vec_env import DummyVecEnv
+
+from rl.baselines import ModelPolicy, cpu_threads
+from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.env import CivSiegeEnv
+from rl.evaluate import SEED_BANKS, evaluate, save_report, selection_score
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingResult:
+    directory: Path
+    requested_timesteps: int
+    actual_timesteps: int
+    optimizer_updates: int
+    elapsed_seconds: float
+    training_seconds: float
+    evaluation_seconds: float
+    actions_per_second: float
+    completed_episodes: int
+    invalid_actions: int
+    evaluations: int
+    stopped_for_time: bool
+
+    def to_dict(self) -> dict:
+        return {
+            "directory": str(self.directory),
+            "requested_timesteps": self.requested_timesteps,
+            "actual_timesteps": self.actual_timesteps,
+            "optimizer_updates": self.optimizer_updates,
+            "elapsed_seconds": self.elapsed_seconds,
+            "training_seconds": self.training_seconds,
+            "evaluation_seconds": self.evaluation_seconds,
+            "actions_per_second": self.actions_per_second,
+            "completed_episodes": self.completed_episodes,
+            "invalid_actions": self.invalid_actions,
+            "evaluations": self.evaluations,
+            "stopped_for_time": self.stopped_for_time,
+        }
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+
+
+def _provenance() -> dict:
+    root = Path(__file__).resolve().parents[1]
+
+    def git(*args: str) -> str | None:
+        result = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, text=True, check=False
+        )
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    return {
+        "git_commit": git("rev-parse", "HEAD"),
+        "git_status": git("status", "--short"),
+        "uv_lock_sha256": hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest(),
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "packages": {
+            name: version(name)
+            for name in (
+                "numpy",
+                "gymnasium",
+                "stable-baselines3",
+                "sb3-contrib",
+                "torch",
+                "tensorboard",
+            )
+        },
+    }
+
+
+class TrainingMonitor(BaseCallback):
+    """Fail on bad masks, record complete episodes, and evaluate after updates."""
+
+    def __init__(
+        self,
+        *,
+        config: AgentConfig,
+        directory: Path,
+        seed: int,
+        eval_every: int,
+        validation_seeds: tuple[int, ...],
+        max_seconds: float | None,
+        started: float,
+    ) -> None:
+        super().__init__()
+        self.config = config
+        self.directory = directory
+        self.seed = seed
+        self.eval_every = eval_every
+        self.validation_seeds = validation_seeds
+        self.max_seconds = max_seconds
+        self.started = started
+        self.next_eval = eval_every
+        self.evaluations = 0
+        self.evaluation_seconds = 0.0
+        self.completed_episodes = 0
+        self.invalid_actions = 0
+        self.stopped_for_time = False
+        self.best_score: tuple | None = None
+        self.recent = deque(maxlen=100)
+        self.pending = [
+            dict(task=0.0, shaping=0.0, total=0.0, actions=0, reached_zero_hp=False)
+            for _ in range(config.n_envs)
+        ]
+        self.episode_file = (directory / "episodes.csv").open("w", newline="")
+        self.episode_writer = csv.DictWriter(
+            self.episode_file,
+            fieldnames=(
+                "timesteps",
+                "environment",
+                "engine_seed",
+                "outcome",
+                "turn",
+                "actions",
+                "task_return",
+                "shaping_return",
+                "total_return",
+                "city_hp",
+                "alive_attackers",
+                "unit_hp",
+                "zero_hp_uncaptured",
+            ),
+        )
+        self.episode_writer.writeheader()
+
+    def close(self) -> None:
+        self.episode_file.close()
+
+    def evaluate_checkpoint(self) -> None:
+        started = perf_counter()
+        step = self.model.num_timesteps
+        policy = ModelPolicy(
+            self.model, label=f"checkpoint-seed-{self.seed}", config=self.config
+        )
+        parent = self.directory / "validation" / f"step-{step:09d}"
+        deterministic = evaluate(
+            policy,
+            sampling_seeds=self.validation_seeds[:1],
+            deterministic=True,
+            config=self.config,
+        )
+        stochastic = evaluate(
+            policy, sampling_seeds=self.validation_seeds, config=self.config
+        )
+        save_report(deterministic, parent / "deterministic")
+        save_report(stochastic, parent / "stochastic")
+        score = selection_score(deterministic, stochastic)
+        if self.best_score is None or score > self.best_score:
+            self.best_score = score
+            self.model.save(self.directory / "checkpoints" / "selected.zip")
+            _write_json(
+                self.directory / "selection.json",
+                {
+                    "step": step,
+                    "criteria": [
+                        "deterministic_capture",
+                        "stochastic_capture_rate",
+                        "earlier_capture_turn",
+                    ],
+                    "score": [None if x == -math.inf else x for x in score],
+                    "validation_seeds": list(self.validation_seeds),
+                },
+            )
+        self.evaluations += 1
+        self.evaluation_seconds += perf_counter() - started
+        self.logger.record(
+            "civ/validation_capture_rate", stochastic.summary["capture_rate"]
+        )
+        self.logger.record(
+            "civ/validation_deterministic_capture", deterministic.summary["captures"]
+        )
+
+    def _on_rollout_start(self) -> None:
+        # The previous rollout has been optimized; evaluate its updated weights.
+        if self.num_timesteps >= self.next_eval:
+            self.evaluate_checkpoint()
+            self.next_eval = self.num_timesteps + self.eval_every
+
+    def _on_step(self) -> bool:
+        infos = self.locals["infos"]
+        for index, (info, reward, done) in enumerate(
+            zip(infos, self.locals["rewards"], self.locals["dones"])
+        ):
+            if info["invalid_action"]:
+                self.invalid_actions += 1
+                raise RuntimeError("masked training requested an invalid action")
+            row = self.pending[index]
+            row["task"] += info["task_reward"]
+            row["shaping"] += info["shaping_reward"]
+            row["total"] += float(reward)
+            row["actions"] += 1
+            row["reached_zero_hp"] |= bool(info["city_active"] and info["city_hp"] == 0)
+            if done:
+                if not info["outcome"]:
+                    raise RuntimeError(
+                        "training episode ended without an engine outcome"
+                    )
+                self.episode_writer.writerow(
+                    {
+                        "timesteps": self.num_timesteps,
+                        "environment": index,
+                        "engine_seed": info["engine_seed"],
+                        "outcome": info["outcome"],
+                        "turn": info["turn"],
+                        "actions": row["actions"],
+                        "task_return": row["task"],
+                        "shaping_return": row["shaping"],
+                        "total_return": row["total"],
+                        "city_hp": info["city_hp"],
+                        "alive_attackers": info["alive_attackers"],
+                        "unit_hp": json.dumps(info["unit_hp"]),
+                        "zero_hp_uncaptured": bool(
+                            info["city_active"] and info["city_hp"] == 0
+                        ),
+                    }
+                )
+                self.episode_file.flush()
+                self.completed_episodes += 1
+                self.recent.append(
+                    (
+                        info["is_success"],
+                        info["outcome"] == "turn_limit",
+                        row["actions"],
+                        row["task"],
+                        row["shaping"],
+                        row["total"],
+                        row["reached_zero_hp"],
+                    )
+                )
+                self.pending[index] = dict(
+                    task=0.0,
+                    shaping=0.0,
+                    total=0.0,
+                    actions=0,
+                    reached_zero_hp=False,
+                )
+        if self.recent:
+            self.logger.record(
+                "civ/capture_rate_last_100", np.mean([x[0] for x in self.recent])
+            )
+            self.logger.record(
+                "civ/timeout_rate_last_100", np.mean([x[1] for x in self.recent])
+            )
+            self.logger.record(
+                "civ/episode_actions_last_100", np.mean([x[2] for x in self.recent])
+            )
+            self.logger.record(
+                "civ/episode_task_return_last_100", np.mean([x[3] for x in self.recent])
+            )
+            self.logger.record(
+                "civ/episode_shaping_return_last_100",
+                np.mean([x[4] for x in self.recent]),
+            )
+            self.logger.record(
+                "civ/episode_return_last_100", np.mean([x[5] for x in self.recent])
+            )
+            self.logger.record(
+                "civ/reached_zero_hp_uncaptured_last_100",
+                np.mean([x[6] for x in self.recent]),
+            )
+        self.logger.record("civ/invalid_actions", self.invalid_actions)
+        if (
+            self.max_seconds is not None
+            and self.model._n_updates > 0
+            and perf_counter() - self.started >= self.max_seconds
+        ):
+            self.stopped_for_time = True
+            return False
+        return True
+
+
+def train(
+    *,
+    seed: int,
+    total_timesteps: int,
+    directory: str | Path,
+    config: AgentConfig = AgentConfig(),
+    eval_every: int = 25_000,
+    validation_seeds: tuple[int, ...] = SEED_BANKS["validation"],
+    max_seconds: float | None = None,
+) -> TrainingResult:
+    """Create a fresh experiment; always retain initial, latest and selected weights."""
+    validate_seed(seed)
+    validate_seed(seed + config.n_envs - 1)
+    if type(total_timesteps) is not int or total_timesteps <= 0:
+        raise ValueError("total_timesteps must be a positive integer")
+    if type(eval_every) is not int or eval_every <= 0:
+        raise ValueError("eval_every must be a positive integer")
+    if not validation_seeds or len(set(validation_seeds)) != len(validation_seeds):
+        raise ValueError("validation seeds must be nonempty and unique")
+    for sample_seed in validation_seeds:
+        validate_seed(sample_seed)
+    if set(validation_seeds) & set(SEED_BANKS["final"]):
+        raise ValueError("the final seed bank is reserved for R06 confirmation")
+    if max_seconds is not None and (
+        type(max_seconds) not in (int, float)
+        or not math.isfinite(max_seconds)
+        or max_seconds <= 0
+    ):
+        raise ValueError("max_seconds must be finite and positive")
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=False)
+    (directory / "checkpoints").mkdir()
+    (directory / "validation").mkdir()
+    manifest = {
+        "version": 1,
+        "status": "running",
+        "seed": seed,
+        "initial_environment_seeds": [seed + i for i in range(config.n_envs)],
+        "requested_timesteps": total_timesteps,
+        "eval_every": eval_every,
+        "validation_seeds": list(validation_seeds),
+        "config": config.to_dict(),
+        "contract_versions": contract_versions(),
+        "scenario": "initial-siege",
+        "scenario_version": 1,
+        "checkpoint_selection": [
+            "deterministic_capture",
+            "stochastic_capture_rate",
+            "earlier_capture_turn",
+        ],
+        "resume_semantics": "checkpoints support new training runs; exact rollout/RNG continuation is not claimed",
+        "provenance": _provenance(),
+    }
+    _write_json(directory / "manifest.json", manifest)
+    started = perf_counter()
+    previous_threads = torch.get_num_threads()
+    vec = None
+    monitor = None
+    try:
+        with cpu_threads(config.torch_threads):
+            vec = DummyVecEnv(
+                [lambda: CivSiegeEnv(config=config) for _ in range(config.n_envs)]
+            )
+            model = MaskablePPO(
+                "MlpPolicy",
+                vec,
+                device="cpu",
+                seed=seed,
+                learning_rate=config.learning_rate,
+                n_steps=config.n_steps,
+                batch_size=config.batch_size,
+                n_epochs=config.n_epochs,
+                gamma=config.gamma,
+                gae_lambda=config.gae_lambda,
+                clip_range=config.clip_range,
+                ent_coef=config.ent_coef,
+                vf_coef=config.vf_coef,
+                max_grad_norm=config.max_grad_norm,
+                policy_kwargs={
+                    "net_arch": {
+                        "pi": list(config.hidden_sizes),
+                        "vf": list(config.hidden_sizes),
+                    }
+                },
+            )
+            model.set_logger(configure(str(directory / "logs"), ["csv", "tensorboard"]))
+            model.save(directory / "checkpoints" / "initial.zip")
+            monitor = TrainingMonitor(
+                config=config,
+                directory=directory,
+                seed=seed,
+                eval_every=eval_every,
+                validation_seeds=validation_seeds,
+                max_seconds=max_seconds,
+                started=started,
+            )
+            monitor.init_callback(model)
+            monitor.evaluate_checkpoint()
+            initial_evaluation_seconds = monitor.evaluation_seconds
+            learning_started = perf_counter()
+            model.learn(total_timesteps=total_timesteps, callback=monitor)
+            learning_seconds = perf_counter() - learning_started
+            evaluation_during_learning = (
+                monitor.evaluation_seconds - initial_evaluation_seconds
+            )
+            model.save(directory / "checkpoints" / "latest.zip")
+            if monitor.evaluations == 1 or model.num_timesteps != (
+                monitor.next_eval - eval_every
+            ):
+                monitor.evaluate_checkpoint()
+            # SB3 normally dumps training losses at the next rollout. Flush the
+            # last update as well, including one-rollout smoke runs.
+            model.logger.dump(step=model.num_timesteps)
+            elapsed = perf_counter() - started
+            training_seconds = learning_seconds - evaluation_during_learning
+            result = TrainingResult(
+                directory,
+                total_timesteps,
+                model.num_timesteps,
+                model._n_updates,
+                elapsed,
+                training_seconds,
+                monitor.evaluation_seconds,
+                model.num_timesteps / training_seconds,
+                monitor.completed_episodes,
+                monitor.invalid_actions,
+                monitor.evaluations,
+                monitor.stopped_for_time,
+            )
+            manifest["status"] = "complete"
+            manifest["result"] = result.to_dict()
+            _write_json(directory / "manifest.json", manifest)
+            return result
+    except BaseException as error:
+        manifest["status"] = "failed"
+        manifest["error"] = f"{type(error).__name__}: {error}"
+        _write_json(directory / "manifest.json", manifest)
+        raise
+    finally:
+        if monitor is not None:
+            monitor.close()
+        if vec is not None:
+            vec.close()
+        assert torch.get_num_threads() == previous_threads
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Train masked PPO on initial-siege")
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--steps", type=int, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--eval-every", type=int, default=25_000)
+    parser.add_argument("--max-seconds", type=float)
+    args = parser.parse_args(argv)
+    try:
+        result = train(
+            seed=args.seed,
+            total_timesteps=args.steps,
+            directory=args.output,
+            eval_every=args.eval_every,
+            max_seconds=args.max_seconds,
+        )
+        print(json.dumps(result.to_dict(), indent=2, allow_nan=False))
+        return 0
+    except (ValueError, RuntimeError, OSError) as error:
+        parser.exit(2, f"Training error: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

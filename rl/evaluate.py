@@ -21,6 +21,7 @@ from engine.types import Outcome
 from replay.record import ReplayPlayer, ReplayRecord, record_game
 from rl.actions import normalize_action_id
 from rl.baselines import (
+    ModelPolicy,
     Policy,
     RandomLegalPolicy,
     ScriptedPolicy,
@@ -192,7 +193,7 @@ def evaluate(
         validate_seed(seed)
     if deterministic and len(sampling_seeds) != 1:
         raise ValueError("use one deterministic rollout on this fixed scenario")
-    if isinstance(policy, UntrainedPolicy) and policy.config != config:
+    if isinstance(policy, (UntrainedPolicy, ModelPolicy)) and policy.config != config:
         raise ValueError("policy and evaluation config must match")
     episodes, replays, sidecars = [], {}, {}
     started = perf_counter()
@@ -392,11 +393,11 @@ def save_report(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Evaluate a Civ-RL baseline without training"
+        description="Evaluate a Civ-RL baseline or saved masked policy"
     )
-    parser.add_argument(
-        "--baseline", choices=("scripted", "random", "untrained"), required=True
-    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--baseline", choices=("scripted", "random", "untrained"))
+    source.add_argument("--model", type=Path)
     parser.add_argument("--mode", choices=("deterministic", "stochastic"))
     parser.add_argument("--bank", choices=tuple(SEED_BANKS), default="validation")
     parser.add_argument("--model-seed", type=int, default=0)
@@ -407,7 +408,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.render and args.output is None:
             raise ValueError("--render requires --output")
         config = AgentConfig()
-        if args.baseline == "scripted":
+        if args.model is not None:
+            policy = ModelPolicy.load(args.model)
+            config = policy.config
+        elif args.baseline == "scripted":
             policy = ScriptedPolicy()
         elif args.baseline == "random":
             policy = RandomLegalPolicy()
@@ -425,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
             save_report(report, args.output, render=args.render)
         print(json.dumps(report.summary, indent=2, allow_nan=False))
         return 0
-    except (ValueError, RuntimeError, OSError) as error:
+    except (ValueError, RuntimeError, OSError, KeyError) as error:
         print(f"Evaluation error: {error}")
         return 2
 

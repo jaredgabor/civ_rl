@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: RL R01–R04 — environment and baseline evaluation (complete).
+Current milestone: RL R05 — training harness (complete).
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -34,8 +34,9 @@ and diff check passed.
 | R02 | Complete | Focused: 20 passed; full: 190 passed; Ruff lint/format and diff review passed. | 115 fixed action slots, exact engine-derived mask, fresh 35-value float32 observations, canonical-scenario validation. Tested exhaustive ID round trips, victory masks, dead slots, exhausted units, zero-HP uncaptured city, and 0 → 2 → 0 interleaving. |
 | R03 | Complete | Focused: 8 passed; full: 198 passed; Gymnasium and SB3 checkers, Ruff lint/format, and diff review passed. | Gymnasium adapter with reproducible independent games, mask-only invalid-request fallback, terminal deadline, headless RGB; task/potential reward decomposition. Golden transition equivalence, telescoping shaping, zero-HP/capture, healing, internal all-dead fixture, and vectorized auto-reset verified. |
 | R04 | Complete | Focused: 7 passed; full: 205 passed, no skips; Ruff lint/format and diff review passed. Without RL packages: 189 passed, 3 skipped; RL group restored. Fresh-process replay and rendered CLI verified. | Masked scripted/random/untrained baselines, isolated seeded evaluation, capture-based checkpoint ranking, metrics and digest-linked replay sidecars. Script captures on turn 3; random and untrained sampled baselines each capture 0/50; zero invalid requests. See `RL_BASELINE_REPORT.md`. |
+| R05 | Complete | Focused: 4 passed; full: 209 passed; Ruff lint/format and diff review passed. Default 1,024-action smoke: 10 optimizer updates, 8 completed episodes, zero invalid requests, finite loss/KL/returns, 728 wrapped training actions/s excluding validation; fresh-process checkpoint inference passed. Time-budget stop and validation RNG isolation tested. | Four independent masked PPO environments with approved config; initial/latest/selected checkpoints, capture-based validation selection, episode CSV, TensorBoard/CSV optimizer diagnostics, versioned manifest and provenance, bounded CLI, model reload/evaluation. Short smoke still times out and makes no learning claim; selected checkpoint remains the initial weights because validation captures were 0. Final 200-seed bank was not used. |
 
 Current blockers: None.
 
-Next ticket: R05, awaiting authorization. Stopped at the requested R04 boundary;
-no Civ-RL policy training runs in this milestone.
+Next ticket: R06, awaiting authorization. Stopped at the requested R05 boundary;
+the pilot and three-seed confirmation experiment have not started.

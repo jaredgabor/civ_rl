@@ -69,6 +69,7 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         shaping_reward=0.0,
     ) -> dict:
         outcome = self.game.state.outcome
+        snapshot = self.game.snapshot()
         return {
             "engine_seed": self.game.seed,
             "scenario": self.game.scenario.name,
@@ -83,6 +84,10 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
             "task_reward": float(task_reward),
             "shaping_reward": float(shaping_reward),
             "events": () if invalid_action else self._last_events,
+            "city_hp": snapshot.cities[0].hp,
+            "city_active": snapshot.cities[0].active,
+            "unit_hp": tuple(unit.hp for unit in snapshot.units),
+            "alive_attackers": sum(unit.alive for unit in snapshot.units),
         }
 
     def action_masks(self) -> np.ndarray:

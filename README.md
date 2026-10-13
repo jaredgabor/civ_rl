@@ -2,8 +2,9 @@
 
 A small Civilization-inspired tactical combat simulator for studying reinforcement learning.
 
-The deterministic siege engine, first 6×6 benchmark, visualization, replay, and
-RL environment/baselines are implemented. Civ-RL policy training comes next.
+The deterministic siege engine, first 6×6 benchmark, visualization, replay,
+RL environment/baselines, and training harness are implemented. The full
+learning experiment is the next milestone.
 See the [implementation plan](IMPLEMENTATION_PLAN.md), [ordered tickets](IMPLEMENTATION_TICKETS.md), [progress log](IMPLEMENTATION_PROGRESS.md), and [engine readiness audit](ENGINE_READINESS.md).
 
 Set up the locked environment with `uv sync --locked`. Run tests with `uv run --locked pytest`, lint with `uv run --locked ruff check .`, and check formatting with `uv run --locked ruff format --check .`.
@@ -33,6 +34,24 @@ The policy must receive the current mask on every prediction. Invalid masked
 requests receive the documented unchanged-state penalty for generic checkers;
 the evaluator treats any such request as an error. The engine's rules are
 unchanged, and this observation contract accepts only the canonical scenario.
+
+Run a bounded masked PPO smoke experiment with
+`uv run --locked --group rl python -m rl.train --seed 0 --steps 1024 --output outputs/rl/my-smoke`.
+Each run needs a new output directory. The runner records an experiment
+manifest, per-episode CSV, TensorBoard/CSV diagnostics, initial/latest/selected
+checkpoints, and separate deterministic and stochastic validation reports.
+`--eval-every 25000` counts aggregate training actions; `--max-seconds` adds a
+wall-clock budget. PPO finishes a complete rollout when the action budget is
+reached, so actual actions can exceed `--steps` by less than one rollout. The
+reported training throughput excludes validation time. This smoke command
+tests the harness; it is too short to establish learning.
+
+Reload a checkpoint in a fresh process with
+`uv run --locked --group rl python -m rl.evaluate --model outputs/rl/my-smoke/checkpoints/selected.zip --mode deterministic --bank validation`.
+The evaluator reads the run manifest to recover the observation, action, and
+reward configuration. The 200-seed final bank is reserved for the later
+confirmation experiment. Checkpoints support further work, but the runner does
+not claim bit-for-bit continuation of an interrupted PPO rollout.
 
 Run the verified victory script with `uv run --locked python -m debug.cli --trace initial-victory`. It prints the opening state and every action, event, and resulting state. `--trace melee-only-defeat` and `--trace initial-timeout` select the other named scripts. For a custom action list, use `--actions path/to/actions.json --scenario initial-siege`; the JSON file is an array of objects such as `{"kind":"move","unit_id":0,"destination":[3,2]}`.
 

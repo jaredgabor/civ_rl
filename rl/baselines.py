@@ -1,7 +1,9 @@
 """Reference policies and CPU randomness isolation; no Civ-RL training here."""
 
+import json
 import random
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
@@ -10,7 +12,7 @@ from sb3_contrib import MaskablePPO
 
 from engine.traces import INITIAL_VICTORY_TRACE
 from rl.actions import encode_action, normalize_action_id
-from rl.config import AgentConfig, validate_seed
+from rl.config import AgentConfig, contract_versions, validate_seed
 from rl.env import CivSiegeEnv
 
 
@@ -120,5 +122,37 @@ class UntrainedPolicy:
             observation,
             action_masks=mask,
             deterministic=deterministic,
+        )
+        return normalize_action_id(np.asarray(action).item())
+
+
+class ModelPolicy:
+    """A masked trained or in-memory policy with a stable evaluation label."""
+
+    def __init__(self, model: MaskablePPO, *, label: str, config: AgentConfig):
+        self.model, self.label, self.config = model, label, config
+
+    @classmethod
+    def load(cls, checkpoint: str | Path) -> "ModelPolicy":
+        checkpoint = Path(checkpoint)
+        manifest = json.loads((checkpoint.parent.parent / "manifest.json").read_text())
+        if manifest["contract_versions"] != contract_versions():
+            raise ValueError("checkpoint contract versions do not match this code")
+        config = AgentConfig.from_dict(manifest["config"])
+        model = MaskablePPO.load(checkpoint, device="cpu")
+        probe = CivSiegeEnv(config=config)
+        try:
+            if (
+                model.observation_space != probe.observation_space
+                or model.action_space != probe.action_space
+            ):
+                raise ValueError("checkpoint observation/action spaces do not match")
+        finally:
+            probe.close()
+        return cls(model, label=f"checkpoint-seed-{manifest['seed']}", config=config)
+
+    def choose(self, observation, mask, *, step, deterministic, rng) -> int:
+        action, _ = self.model.predict(
+            observation, action_masks=mask, deterministic=deterministic
         )
         return normalize_action_id(np.asarray(action).item())
