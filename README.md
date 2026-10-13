@@ -14,6 +14,9 @@ The optional RL tools use `uv sync --locked --group rl`. For RL work, include
 The lockfile currently resolves Gymnasium 1.4.0, SB3/SB3-Contrib 2.9.0,
 PyTorch 2.14.1, and TensorBoard 2.21.0 on the existing Python 3.13 environment.
 The approved [RL plan](RL_IMPLEMENTATION_PLAN.md) defines this phase.
+The [R06 pilot report](R06_PILOT_REPORT.md) records the first 249,856 training
+actions, validation trend, and the reward-design issue to review before the
+three-seed confirmation.
 
 Run the reference win through Gymnasium with
 `uv run --locked --group rl python -m rl.evaluate --baseline scripted`.

@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: RL R06 — bounded learning experiment (in progress; preparation complete).
+Current milestone: RL R06 — bounded learning experiment (steps 1–2 complete; confirmation not started).
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -36,8 +36,12 @@ and diff check passed.
 | R04 | Complete | Focused: 7 passed; full: 205 passed, no skips; Ruff lint/format and diff review passed. Without RL packages: 189 passed, 3 skipped; RL group restored. Fresh-process replay and rendered CLI verified. | Masked scripted/random/untrained baselines, isolated seeded evaluation, capture-based checkpoint ranking, metrics and digest-linked replay sidecars. Script captures on turn 3; random and untrained sampled baselines each capture 0/50; zero invalid requests. See `RL_BASELINE_REPORT.md`. |
 | R05 | Complete | Focused: 4 passed; full: 209 passed; Ruff lint/format and diff review passed. Default 1,024-action smoke: 10 optimizer updates, 8 completed episodes, zero invalid requests, finite loss/KL/returns, 728 wrapped training actions/s excluding validation; fresh-process checkpoint inference passed. Time-budget stop and validation RNG isolation tested. | Four independent masked PPO environments with approved config; initial/latest/selected checkpoints, capture-based validation selection, episode CSV, TensorBoard/CSV optimizer diagnostics, versioned manifest and provenance, bounded CLI, model reload/evaluation. Short smoke still times out and makes no learning claim; selected checkpoint remains the initial weights because validation captures were 0. Final 200-seed bank was not used. |
 | R06 step 1 | Complete | Focused preparation tests: 6 passed; full: 211 passed; Ruff lint/format and diff review passed. | Added labeled checkpoint continuation with inherited selection, config/seed/bank validation, and explicit non-bitwise resume semantics. Shared experiment ledger reserves rounded rollouts and charges actual actions and wall time against the 3,000,000-action / 7,200-second cap. |
+| R06 step 2 | Complete | 10,240-action check: 100 optimizer updates, 87 episodes, zero invalid requests, fresh-process reload. Continued seed-0 pilot to 249,856 cumulative actions: 2,340 further optimizer updates, 1,719 more episodes, zero invalid requests; finite logged diagnostics and verified failure replay. | Across both segments all 1,806 training episodes timed out. Every validation checkpoint captured 0/50; final mean episode length 139.88/140. At least one training game transiently reduced the city to zero HP but failed to capture; the exact count was not retained in the pilot's episode CSV. Selected checkpoint remains step 0. Shared budget used 249,856 actions and 484.35 seconds. See `R06_PILOT_REPORT.md` for reward-delay diagnosis and a proposed next experiment. No held-out final bank or other seed used. |
 
-Current blockers: None.
+Current blockers: The pilot did not demonstrate learning. The discounted -1
+terminal loss favors delaying failure; changing that approved reward rule needs
+review before further training.
 
-Next work: R06 step 2 — run the 10,000-action check and seed-0 pilot, inspect
-validation and failure replays, then stop before three-seed confirmation.
+Next work: R06 step 3 — decide whether to keep this reward contract or run a
+separately labeled reward experiment. Do not start three-seed confirmation on
+the present evidence without review.

@@ -176,6 +176,7 @@ class TrainingMonitor(BaseCallback):
                 "alive_attackers",
                 "unit_hp",
                 "zero_hp_uncaptured",
+                "reached_zero_hp_uncaptured",
             ),
         )
         self.episode_writer.writeheader()
@@ -271,6 +272,7 @@ class TrainingMonitor(BaseCallback):
                         "zero_hp_uncaptured": bool(
                             info["city_active"] and info["city_hp"] == 0
                         ),
+                        "reached_zero_hp_uncaptured": row["reached_zero_hp"],
                     }
                 )
                 self.episode_file.flush()

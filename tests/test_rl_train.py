@@ -61,6 +61,9 @@ def test_training_updates_saves_logs_and_reloads_in_fresh_process(tmp_path) -> N
     assert all(
         row["outcome"] and math.isfinite(float(row["total_return"])) for row in episodes
     )
+    assert all(
+        row["reached_zero_hp_uncaptured"] in ("True", "False") for row in episodes
+    )
     initial = MaskablePPO.load(root / "checkpoints" / "initial.zip", device="cpu")
     latest = MaskablePPO.load(root / "checkpoints" / "latest.zip", device="cpu")
     assert any(
