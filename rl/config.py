@@ -3,10 +3,12 @@
 import math
 from dataclasses import asdict, dataclass, fields
 
-OBSERVATION_VERSION = 1
+OBSERVATION_VERSION = 2
 ACTION_VERSION = 1
-REWARD_VERSION = 1
-CONFIG_VERSION = 1
+REWARD_VERSION = 2
+CONFIG_VERSION = 2
+MAX_LEGAL_ACTIONS = 140
+REWARD_PRESETS = ("legacy", "turn-damage-v2")
 
 
 def contract_versions() -> dict[str, int]:
@@ -25,6 +27,7 @@ class AgentConfig:
     version: int = CONFIG_VERSION
     gamma: float = 0.99
     shaping_weight: float = 0.5
+    reward_preset: str = "turn-damage-v2"
     hidden_sizes: tuple[int, ...] = (64, 64)
     learning_rate: float = 0.0003
     n_envs: int = 4
@@ -68,8 +71,13 @@ class AgentConfig:
                 raise ValueError(f"{name} must be finite")
             if value < 0:
                 raise ValueError(f"{name} must be nonnegative")
-        if not 0 < self.gamma <= 1 or not 0 <= self.gae_lambda <= 1:
-            raise ValueError("gamma must be in (0, 1]; gae_lambda must be in [0, 1]")
+        if self.gamma != 0.99 or not 0 <= self.gae_lambda <= 1:
+            raise ValueError("gamma must be 0.99; gae_lambda must be in [0, 1]")
+        if (
+            type(self.reward_preset) is not str
+            or self.reward_preset not in REWARD_PRESETS
+        ):
+            raise ValueError(f"reward_preset must be one of {REWARD_PRESETS}")
         if min(self.learning_rate, self.clip_range, self.max_grad_norm) <= 0:
             raise ValueError(
                 "learning_rate, clip_range, and max_grad_norm must be positive"

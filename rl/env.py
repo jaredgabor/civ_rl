@@ -8,11 +8,9 @@ from engine.game import Game
 from engine.scenarios import InitialSiegeScenario, ScenarioSpec
 from engine.types import Outcome
 from rl.actions import ACTION_COUNT, action_mask, decode_action, normalize_action_id
-from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, contract_versions, validate_seed
 from rl.observation import OBSERVATION_SIZE, encode_observation, validate_scenario
 from rl.rewards import transition_reward
-
-MAX_LEGAL_ACTIONS = 140
 
 
 class CivSiegeEnv(gym.Env[np.ndarray, int]):
@@ -54,7 +52,7 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         self.game.reset(seed=engine_seed)
         self._ready = True
         self._last_action, self._last_events = None, ()
-        return encode_observation(self.game.snapshot()), self._info()
+        return encode_observation(self.game.snapshot(), 0), self._info()
 
     def _require_reset(self) -> None:
         if not self._ready:
@@ -67,6 +65,8 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         invalid_action=False,
         task_reward=0.0,
         shaping_reward=0.0,
+        outcome_score=None,
+        reward_compensation=None,
     ) -> dict:
         outcome = self.game.state.outcome
         snapshot = self.game.snapshot()
@@ -83,6 +83,8 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
             "invalid_action": invalid_action,
             "task_reward": float(task_reward),
             "shaping_reward": float(shaping_reward),
+            "outcome_score": outcome_score,
+            "reward_compensation": reward_compensation,
             "events": () if invalid_action else self._last_events,
             "city_hp": snapshot.cities[0].hp,
             "city_active": snapshot.cities[0].active,
@@ -102,7 +104,7 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         before = self.game.snapshot()
         if not self.action_masks()[action_id]:
             return (
-                encode_observation(before),
+                encode_observation(before, len(self.game.actions)),
                 -1.0,
                 False,
                 False,
@@ -112,11 +114,12 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         events = self.game.apply(decoded)
         self._last_action, self._last_events = decoded, events
         after = self.game.snapshot()
-        reward = transition_reward(before, after, self.config)
+        count = len(self.game.actions)
+        reward = transition_reward(before, after, self.config, action_count=count)
         if len(self.game.actions) > MAX_LEGAL_ACTIONS:
             raise RuntimeError("legal episode exceeded the 140-action bound")
         return (
-            encode_observation(after),
+            encode_observation(after, count),
             reward.total,
             after.outcome is not None,
             False,
@@ -124,6 +127,8 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
                 action_id=action_id,
                 task_reward=reward.task,
                 shaping_reward=reward.shaping,
+                outcome_score=reward.outcome_score,
+                reward_compensation=reward.compensation,
             ),
         )
 

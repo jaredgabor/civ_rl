@@ -73,19 +73,19 @@ def assert_exact_mask(game: Game) -> None:
 
 def test_victory_trace_masks_and_observations_are_pure_and_complete() -> None:
     game = make_initial_siege()
-    opening = encode_observation(game.snapshot())
-    assert opening.shape == (35,) and opening.dtype == np.float32
+    opening = encode_observation(game.snapshot(), 0)
+    assert opening.shape == (36,) and opening.dtype == np.float32
     np.testing.assert_allclose(opening[:10], [0.6, 0.2, 1, 1, 1, 0, 0, 1, 0, 0])
-    np.testing.assert_allclose(opening[30:], [0.6, 0.6, 1, 1, 0.05])
+    np.testing.assert_allclose(opening[30:], [0.6, 0.6, 1, 1, 0.05, 0])
     for action in INITIAL_VICTORY_TRACE.actions:
         assert_exact_mask(game)
         assert action_mask(game)[encode_action(action)]
         game.apply(action)
-        observation = encode_observation(game.snapshot())
+        observation = encode_observation(game.snapshot(), len(game.actions))
         assert (0 <= observation).all() and (observation <= 1).all()
     assert_exact_mask(game)
     assert not action_mask(game).any()
-    assert encode_observation(game.snapshot())[33] == 0  # Captured.
+    assert encode_observation(game.snapshot(), len(game.actions))[33] == 0  # Captured.
     assert opening[33] == 1  # Earlier observation did not change.
 
 
@@ -96,12 +96,12 @@ def test_interleaving_and_flags_exhaustion_and_dead_slots() -> None:
         game.apply(action)
     assert not action_mask(game)[:38].any()
     assert action_mask(game)[76:114].any()
-    observation = encode_observation(game.snapshot())
+    observation = encode_observation(game.snapshot(), len(game.actions))
     assert observation[3] == 0 and observation[5] == 1
     assert observation[23] == 0.5 and observation[25] == 1
     assert game.state.turn == 1
     game.state.units.kill(1)
-    observation = encode_observation(game.snapshot())
+    observation = encode_observation(game.snapshot(), len(game.actions))
     assert observation[12:15].tolist() == [0, 0, 0]
     assert observation[17] == 1  # Retains warrior type and slot.
     assert not action_mask(game)[38:76].any()
@@ -112,7 +112,7 @@ def test_zero_hp_city_remains_observably_uncaptured() -> None:
     game = make_initial_siege()
     for action in INITIAL_VICTORY_TRACE.actions[:-1]:
         game.apply(action)
-    observation = encode_observation(game.snapshot())
+    observation = encode_observation(game.snapshot(), len(game.actions))
     assert observation[32:34].tolist() == [0, 1]
 
 

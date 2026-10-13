@@ -12,20 +12,22 @@ def test_config_round_trip_and_contract_versions() -> None:
     config = AgentConfig()
     assert AgentConfig.from_dict(json.loads(json.dumps(config.to_dict()))) == config
     assert contract_versions() == {
-        "config": 1,
-        "observation": 1,
+        "config": 2,
+        "observation": 2,
         "action": 1,
-        "reward": 1,
+        "reward": 2,
     }
 
 
 @pytest.mark.parametrize(
     "changes",
     [
-        {"version": 2},
+        {"version": 3},
         {"gamma": 0},
         {"gamma": float("nan")},
+        {"gamma": 0.98},
         {"shaping_weight": -1},
+        {"reward_preset": "unknown"},
         {"batch_size": 63},
         {"n_envs": True},
         {"hidden_sizes": ()},

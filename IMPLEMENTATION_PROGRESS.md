@@ -38,10 +38,25 @@ and diff check passed.
 | R06 step 1 | Complete | Focused preparation tests: 6 passed; full: 211 passed; Ruff lint/format and diff review passed. | Added labeled checkpoint continuation with inherited selection, config/seed/bank validation, and explicit non-bitwise resume semantics. Shared experiment ledger reserves rounded rollouts and charges actual actions and wall time against the 3,000,000-action / 7,200-second cap. |
 | R06 step 2 | Complete | 10,240-action check: 100 optimizer updates, 87 episodes, zero invalid requests, fresh-process reload. Continued seed-0 pilot to 249,856 cumulative actions: 2,340 further optimizer updates, 1,719 more episodes, zero invalid requests; finite logged diagnostics and verified failure replay. | Across both segments all 1,806 training episodes timed out. Every validation checkpoint captured 0/50; final mean episode length 139.88/140. At least one training game transiently reduced the city to zero HP but failed to capture; the exact count was not retained in the pilot's episode CSV. Selected checkpoint remains step 0. Shared budget used 249,856 actions and 484.35 seconds. See `R06_PILOT_REPORT.md` for reward-delay diagnosis and a proposed next experiment. No held-out final bank or other seed used. |
 
-Current blockers: The pilot did not demonstrate learning. The discounted -1
-terminal loss favors delaying failure; changing that approved reward rule needs
-review before further training.
+Reward experiment planning (2026-10-13): Added
+`RL_REWARD_EXPERIMENT_PLAN.md` with the proposed turn-aware capture score,
+deadline-damage credit, discount compensation, and 36th observation feature
+(accepted action count). Ordered RE01–RE03 implementation tickets cover reward
+contracts, reporting/controls, and comparison preflight. The staged experiment
+compares the saved pilot and a fresh old-reward control using the same expanded
+observation, retaining the shared compute cap and a review boundary after the
+two seed-0 pilots. Planning only; no code or training changes. Validation:
+reviewed against current reward, encoder, evaluator, trainer, and budget code;
+document arithmetic and whitespace checked.
 
-Next work: R06 step 3 — decide whether to keep this reward contract or run a
-separately labeled reward experiment. Do not start three-seed confirmation on
-the present evidence without review.
+| Reward follow-up | Status | Validation | Decision or note |
+| --- | --- | --- | --- |
+| RE01 | Complete | Focused reward/codec/env/config: 50 passed; full RL-enabled suite: 220 passed; Ruff lint/format and diff checks passed. | 36th observed feature is accepted action count/140; config, observation, and reward contracts are v2; action contract stays v1. Named `legacy` and `turn-damage-v2` presets use the same 36-feature input. V2 terminal task reward cancels action discount; potential shaping is unchanged. No engine change. |
+| RE02 | Next | — | Extend diagnostics, training/evaluation metadata, and budget controls. |
+
+Current blockers: The pilot did not demonstrate learning. The proposed reward
+experiment is documented for review and is not yet implemented or tested.
+
+Next work: Review `RL_REWARD_EXPERIMENT_PLAN.md`, then implement RE01–RE03 when
+requested. Do not start further training or three-seed confirmation as part of
+the planning request.

@@ -1,5 +1,10 @@
 # Civ-RL: first learned city-capture policy
 
+Proposed R06 follow-up: `RL_REWARD_EXPERIMENT_PLAN.md` specifies the turn-aware
+reward, 36-feature observation, verification work, and matched comparison with
+the old reward. It is a review draft; the v1 implementation described below
+remains the current code until that follow-up is implemented.
+
 Status: approved by the user, including the clarification that unit actions may
 be freely interleaved. R01–R04 are authorized for implementation; larger training
 runs remain after that review boundary. Progress is recorded separately in

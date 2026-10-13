@@ -33,6 +33,7 @@ def test_script_matches_engine_every_transition_and_shaping_telescopes() -> None
     env, reference = CivSiegeEnv(), make_initial_siege(seed=7)
     env.reset(seed=7)
     shaping_sum = 0
+    discounted_task = 0
     for index, action in enumerate(INITIAL_VICTORY_TRACE.actions):
         assert env.action_masks()[encode_action(action)]
         expected_events = reference.apply(action)
@@ -43,12 +44,15 @@ def test_script_matches_engine_every_transition_and_shaping_telescopes() -> None
         assert not truncated and not info["invalid_action"]
         assert reward == pytest.approx(info["task_reward"] + info["shaping_reward"])
         shaping_sum += env.config.gamma**index * info["shaping_reward"]
+        discounted_task += env.config.gamma**index * info["task_reward"]
+        assert obs[35] == pytest.approx((index + 1) / 140)
         assert terminated == (index == len(INITIAL_VICTORY_TRACE.actions) - 1)
         if index == 1:
             assert reward == pytest.approx(0.12375)
         if index == 10:
             assert obs[32:34].tolist() == [0, 1] and not terminated
-    assert reward == pytest.approx(0.5)
+    assert discounted_task == pytest.approx(info["outcome_score"])
+    assert reward == pytest.approx(info["task_reward"] - 0.5)
     assert shaping_sum == pytest.approx(0, abs=1e-12)
     assert info["is_success"] and not env.action_masks().any()
     with pytest.raises(RuntimeError, match="terminated"):
@@ -92,8 +96,10 @@ def test_turn20_is_terminal_loss_and_vec_reset_restores_legal_mask() -> None:
     env.reset(seed=0)
     for _ in range(20):
         obs, reward, terminated, truncated, info = env.step(END_TURN_ID)
-    assert (reward, terminated, truncated) == (-1, True, False)
+    assert (terminated, truncated) == (True, False)
     assert obs[34] == 1 and info["outcome"] == "turn_limit"
+    assert obs[35] == pytest.approx(20 / 140)
+    assert env.config.gamma**19 * reward == pytest.approx(-1)
     assert not env.action_masks().any()
     vec = DummyVecEnv([CivSiegeEnv])
     vec.reset()
@@ -101,6 +107,7 @@ def test_turn20_is_terminal_loss_and_vec_reset_restores_legal_mask() -> None:
         _, _, dones, infos = vec.step([END_TURN_ID])
     assert dones[0] and not infos[0]["TimeLimit.truncated"]
     assert infos[0]["terminal_observation"][34] == 1
+    assert infos[0]["terminal_observation"][35] == pytest.approx(20 / 140)
     assert vec.env_method("action_masks")[0].any()
     vec.close()
 
@@ -116,7 +123,9 @@ def test_internal_all_dead_fixture_maps_to_terminal_loss() -> None:
     _, _, terminated, truncated, info = env.step(
         encode_action(MeleeAttack(0, TargetKind.CITY, 0))
     )
-    assert terminated and not truncated and info["task_reward"] == -1
+    assert terminated and not truncated
+    assert info["outcome_score"] == -1
+    assert info["task_reward"] == pytest.approx(-(env.config.gamma**-1))
     assert info["outcome"] == Outcome.ATTACKERS_DESTROYED.value
 
 
@@ -124,12 +133,19 @@ def test_sparse_reward_and_healing_penalty() -> None:
     before = make_initial_siege().snapshot()
     damaged = replace(before, cities=(replace(before.cities[0], hp=50),))
     healed = replace(damaged, cities=(replace(damaged.cities[0], hp=60),))
-    assert transition_reward(damaged, healed, AgentConfig()).shaping == pytest.approx(
-        -0.052
+    assert transition_reward(
+        damaged, healed, AgentConfig(), action_count=1
+    ).shaping == pytest.approx(-0.052)
+    assert (
+        transition_reward(
+            before, damaged, AgentConfig(shaping_weight=0), action_count=1
+        ).total
+        == 0
     )
-    assert transition_reward(before, damaged, AgentConfig(shaping_weight=0)).total == 0
     final = replace(damaged, outcome=Outcome.TURN_LIMIT)
-    assert transition_reward(damaged, final, AgentConfig()).total == -1.25
+    assert transition_reward(
+        damaged, final, AgentConfig(), action_count=20
+    ).outcome_score == pytest.approx(-0.875)
 
 
 def test_headless_render_returns_rgb_without_mutating_game() -> None:
