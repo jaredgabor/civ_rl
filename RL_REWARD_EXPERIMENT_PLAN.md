@@ -1,8 +1,8 @@
 # Turn-aware capture and deadline-damage reward experiment
 
-Status: proposed implementation and experiment plan, prepared 2026-10-13.
-This document specifies the next R06 experiment for review. No reward code,
-observation contract, or training run has been changed by this planning work.
+Status: RE01–RE03 implemented and tested; Stage A and B pilots pending.
+This document specifies the next R06 experiment. A budgeted 1,024-action v2
+preflight completed, but it is too short to assess learning.
 It supplements `RL_IMPLEMENTATION_PLAN.md`; the completed v1 pilot remains
 documented in `R06_PILOT_REPORT.md`.
 
@@ -303,9 +303,10 @@ segmentation. Report all three seeds per arm, including unsuccessful seeds.
 This compares a reward package; separate ablations would be required to assign
 credit to compensation, turn preference, damage credit, or the action bonus.
 
-Six fresh runs total 1,499,136 actions; including the historical pilot gives
-1,748,992 actions, leaving 1,251,008 under the existing cap before any other
-charges. The wall-time limit can still stop work earlier. Do not automatically
+Six fresh matched runs total 1,499,136 actions. Including the historical pilot
+and the completed 1,024-action v2 preflight gives 1,750,016 actions, leaving
+1,249,984 under the existing cap before any other charges. The wall-time limit
+can still stop work earlier. Do not automatically
 spend the remainder on unequal arm extensions. Any extension needs an explicit
 matched-budget design, or must be labeled a follow-up learning attempt.
 

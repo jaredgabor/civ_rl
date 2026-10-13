@@ -53,11 +53,12 @@ document arithmetic and whitespace checked.
 | --- | --- | --- | --- |
 | RE01 | Complete | Focused reward/codec/env/config: 50 passed; full RL-enabled suite: 220 passed; Ruff lint/format and diff checks passed. | 36th observed feature is accepted action count/140; config, observation, and reward contracts are v2; action contract stays v1. Named `legacy` and `turn-damage-v2` presets use the same 36-feature input. V2 terminal task reward cancels action discount; potential shaping is unchanged. No engine change. |
 | RE02 | Complete | Focused evaluation/train/budget: 16 passed; full RL-enabled suite: 223 passed; Ruff lint/format and diff checks passed. | Training CSV records discounted returns, outcome score, compensation, action mix, and transient zero-HP status. Evaluation v2 adds capture-only action statistics and timeout damage metrics; manifests and replay sidecars record reward coefficients. Train/evaluate CLIs select presets, old checkpoints fail contract checks, and standalone evaluation time can be charged to the existing ledger. Same-preset continuation and mismatched-preset rejection tested. |
-| RE03 | Next | — | Build historical/new comparison utility and preflight; no large pilot yet. |
+| RE03 | Complete | Focused reward/evaluation/comparison: 21 passed; full RL-enabled suite: 227 passed; Ruff lint/format and diff checks passed. 1,024-action v2 training preflight: 10 updates, 8 completed episodes, zero invalid requests; fresh-process reload and verified comparison export passed. | `rl.compare` reads v1/v2 saved validation reports without checkpoint loading, marks exact/unmatched steps, handles missing historical fields, and plots gameplay outcomes. The saved pilot's final 0/50 captures and 139.88 actions/game were reproduced. Preflight latest had 0/50 captures and deterministic timeout; it is too short for a learning claim. See `R06_REWARD_PREFLIGHT_REPORT.md`. Shared ledger now records 250,880 training actions. |
 
-Current blockers: The pilot did not demonstrate learning. The proposed reward
-experiment is documented for review and is not yet implemented or tested.
+Current blockers: Reward implementation and preflight are complete, but the
+1,024-action smoke did not demonstrate learning. The matched 249,856-action
+pilots have not run, so no causal result about reward effectiveness exists yet.
 
-Next work: Review `RL_REWARD_EXPERIMENT_PLAN.md`, then implement RE01–RE03 when
-requested. Do not start further training or three-seed confirmation as part of
-the planning request.
+Next work: R06 reward experiment Stage A, then Stage B under the existing budget
+and documented review boundary. Do not claim success or run three-seed
+confirmation based on the preflight.

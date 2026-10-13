@@ -14,9 +14,10 @@ The optional RL tools use `uv sync --locked --group rl`. For RL work, include
 The lockfile currently resolves Gymnasium 1.4.0, SB3/SB3-Contrib 2.9.0,
 PyTorch 2.14.1, and TensorBoard 2.21.0 on the existing Python 3.13 environment.
 The approved [RL plan](RL_IMPLEMENTATION_PLAN.md) defines this phase.
-The [R06 pilot report](R06_PILOT_REPORT.md) records the first 249,856 training
-actions, validation trend, and the reward-design issue to review before the
-three-seed confirmation.
+The [R06 pilot report](R06_PILOT_REPORT.md) records the original 249,856-action
+run. The [reward experiment plan](RL_REWARD_EXPERIMENT_PLAN.md) specifies the
+new reward and the comparison against that pilot. The reward and comparison
+tools are implemented; the matched 250,000-action pilots are pending.
 
 Run the reference win through Gymnasium with
 `uv run --locked --group rl python -m rl.evaluate --baseline scripted`.
@@ -29,7 +30,13 @@ directory for each run. The [R04 baseline report](RL_BASELINE_REPORT.md) records
 the measured starting point; the 200-seed `--bank final` remains for the later
 confirmation experiment.
 
-`rl.env.CivSiegeEnv` exposes a 35-value observation and 115 fixed action slots.
+`rl.env.CivSiegeEnv` exposes a 36-value observation and 115 fixed action slots.
+The final observation value is accepted engine actions divided by 140. The
+default `turn-damage-v2` reward favors earlier capture, gives small credit for
+damage at the turn limit, and removes the discount incentive to delay failure.
+Use `--reward-preset legacy` to train a matched old-reward control with the
+same 36-value observation. Checkpoints from the original 35-value pilot are
+not loadable under the new contract; its saved reports remain comparable.
 Get the mask with `env.action_masks()` after reset and each step; choose an
 action for any eligible unit, then call `env.step(action_id)`. All three engine
 outcomes, including the intrinsic turn-20 deadline, set `terminated=True`.
@@ -70,6 +77,12 @@ validation seeds, and records its parent checkpoint. The weights and optimizer
 continue, while environment and sampling streams restart. The ledger blocks
 new runs if a process dies before its reservation is finalized, so that
 interrupted work must be reconciled before spending more of the budget.
+Standalone evaluation can pass `--experiment-root` with an output directory
+inside that root to charge its wall time to the shared ledger. To compare saved
+validation outcomes without loading incompatible old checkpoints, run
+`uv run --locked --group rl python -m rl.compare --run historic:0:outputs/rl/r06-seed0-20261013/smoke-10000 --run historic:0:outputs/rl/r06-seed0-20261013/pilot-continue-to-250k --run new:0:outputs/rl/<new-run> --output outputs/rl/<comparison>`.
+The comparison writes `comparison.json`, `comparison.md`, and `curves.png`;
+only checkpoints with the same actual training-action count are directly matched.
 
 Run the verified victory script with `uv run --locked python -m debug.cli --trace initial-victory`. It prints the opening state and every action, event, and resulting state. `--trace melee-only-defeat` and `--trace initial-timeout` select the other named scripts. For a custom action list, use `--actions path/to/actions.json --scenario initial-siege`; the JSON file is an array of objects such as `{"kind":"move","unit_id":0,"destination":[3,2]}`.
 

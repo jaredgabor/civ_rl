@@ -5,9 +5,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from engine.actions import Move
 from engine.scenarios import make_initial_siege
 from engine.types import Outcome
-from rl.actions import END_TURN_ID
+from rl.actions import END_TURN_ID, encode_action
 from rl.config import AgentConfig
 from rl.env import CivSiegeEnv
 from rl.observation import encode_observation
@@ -109,3 +110,32 @@ def test_legacy_preset_keeps_raw_reward_but_shares_observation() -> None:
     assert info["outcome_score"] == -1
     assert info["reward_compensation"] == 1
     assert observation[35] == pytest.approx(20 / 140)
+
+
+def test_full_legal_timeout_paths_do_not_reward_delay() -> None:
+    returns = []
+    for use_all_movement in (False, True):
+        env = CivSiegeEnv()
+        env.reset(seed=0)
+        discounted = 0.0
+        count = 0
+        for _ in range(20):
+            if use_all_movement:
+                for unit_id in range(3):
+                    for _ in range(2):
+                        move = next(
+                            action
+                            for action in env.game.legal_actions()
+                            if isinstance(action, Move) and action.unit_id == unit_id
+                        )
+                        _, reward, done, _, _ = env.step(encode_action(move))
+                        assert not done
+                        discounted += env.config.gamma**count * reward
+                        count += 1
+            _, reward, done, _, info = env.step(END_TURN_ID)
+            discounted += env.config.gamma**count * reward
+            count += 1
+        assert done and info["city_hp"] == 100
+        assert count == (140 if use_all_movement else 20)
+        returns.append(discounted)
+    assert returns == pytest.approx([-1, -1])

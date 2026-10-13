@@ -127,6 +127,18 @@ def test_reward_presets_start_from_identical_weights_and_actions() -> None:
     assert new_report.episodes[0].total_return != old_report.episodes[0].total_return
 
 
+def test_scripted_and_random_baselines_work_in_both_presets() -> None:
+    for preset in ("legacy", "turn-damage-v2"):
+        config = AgentConfig(reward_preset=preset)
+        scripted = evaluate(
+            ScriptedPolicy(), sampling_seeds=(10000,), deterministic=True, config=config
+        )
+        random = evaluate(RandomLegalPolicy(), sampling_seeds=(10000,), config=config)
+        assert scripted.summary["captures"] == 1
+        assert random.summary["invalid_actions"] == 0
+        assert scripted.episodes[0].action_count == 12
+
+
 def test_masked_request_and_corrupt_action_mapping_fail_clearly(monkeypatch) -> None:
     class BrokenPolicy:
         label = "broken"
