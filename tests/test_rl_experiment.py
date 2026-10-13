@@ -61,6 +61,10 @@ def test_budget_reserves_rounded_rollouts_and_charges_actual_runs(tmp_path) -> N
             requested_actions=1,
             rollout_size=32,
         )
+    budget.charge_evaluation(budget.root / "eval", elapsed_seconds=0.5)
+    assert budget.summary()["used_seconds"] == 6.0
+    with pytest.raises(FileExistsError):
+        budget.charge_evaluation(budget.root / "eval", elapsed_seconds=0.5)
 
 
 def test_training_continues_weights_and_selection_with_shared_budget(tmp_path) -> None:
@@ -116,6 +120,16 @@ def test_training_continues_weights_and_selection_with_shared_budget(tmp_path) -
             total_timesteps=32,
             directory=root / "wrong",
             config=SMALL,
+            validation_seeds=(30000,),
+            experiment_root=root,
+            resume_from=parent / "checkpoints" / "latest.zip",
+        )
+    with pytest.raises(ValueError, match="must match"):
+        train(
+            seed=0,
+            total_timesteps=32,
+            directory=root / "wrong-reward",
+            config=replace(SMALL, reward_preset="legacy"),
             validation_seeds=(30000,),
             experiment_root=root,
             resume_from=parent / "checkpoints" / "latest.zip",

@@ -22,10 +22,25 @@ from stable_baselines3.common.logger import configure
 from stable_baselines3.common.vec_env import DummyVecEnv
 
 from rl.baselines import ModelPolicy, cpu_threads
-from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.config import REWARD_PRESETS, AgentConfig, contract_versions, validate_seed
 from rl.env import CivSiegeEnv
-from rl.evaluate import SEED_BANKS, evaluate, save_report, selection_score
+from rl.evaluate import SEED_BANKS, action_kind, evaluate, save_report, selection_score
 from rl.experiment import ExperimentBudget
+from rl.rewards import reward_parameters
+
+
+def _new_pending() -> dict:
+    return {
+        "task": 0.0,
+        "shaping": 0.0,
+        "total": 0.0,
+        "discounted_task": 0.0,
+        "discounted_shaping": 0.0,
+        "discounted_total": 0.0,
+        "actions": 0,
+        "reached_zero_hp": False,
+        "action_counts": {kind: 0 for kind in ("move", "melee", "ranged", "end_turn")},
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,10 +170,7 @@ class TrainingMonitor(BaseCallback):
         self.stopped_for_time = False
         self.best_score: tuple | None = None
         self.recent = deque(maxlen=100)
-        self.pending = [
-            dict(task=0.0, shaping=0.0, total=0.0, actions=0, reached_zero_hp=False)
-            for _ in range(config.n_envs)
-        ]
+        self.pending = [_new_pending() for _ in range(config.n_envs)]
         self.episode_file = (directory / "episodes.csv").open("w", newline="")
         self.episode_writer = csv.DictWriter(
             self.episode_file,
@@ -172,6 +184,15 @@ class TrainingMonitor(BaseCallback):
                 "task_return",
                 "shaping_return",
                 "total_return",
+                "discounted_task_return",
+                "discounted_shaping_return",
+                "discounted_total_return",
+                "outcome_score",
+                "reward_compensation",
+                "move_actions",
+                "melee_actions",
+                "ranged_actions",
+                "end_turn_actions",
                 "city_hp",
                 "alive_attackers",
                 "unit_hp",
@@ -249,11 +270,26 @@ class TrainingMonitor(BaseCallback):
             row["shaping"] += info["shaping_reward"]
             row["total"] += float(reward)
             row["actions"] += 1
+            weight = self.config.gamma ** (row["actions"] - 1)
+            row["discounted_task"] += weight * info["task_reward"]
+            row["discounted_shaping"] += weight * info["shaping_reward"]
+            row["discounted_total"] += weight * float(reward)
+            row["action_counts"][action_kind(info["action_id"])] += 1
             row["reached_zero_hp"] |= bool(info["city_active"] and info["city_hp"] == 0)
             if done:
                 if not info["outcome"]:
                     raise RuntimeError(
                         "training episode ended without an engine outcome"
+                    )
+                if self.config.reward_preset == "turn-damage-v2" and not math.isclose(
+                    row["discounted_task"], info["outcome_score"], abs_tol=1e-9
+                ):
+                    raise RuntimeError(
+                        "discounted task return differs from outcome score"
+                    )
+                if not math.isclose(row["discounted_shaping"], 0.0, abs_tol=1e-9):
+                    raise RuntimeError(
+                        "complete-episode potential shaping did not telescope"
                     )
                 self.episode_writer.writerow(
                     {
@@ -266,6 +302,15 @@ class TrainingMonitor(BaseCallback):
                         "task_return": row["task"],
                         "shaping_return": row["shaping"],
                         "total_return": row["total"],
+                        "discounted_task_return": row["discounted_task"],
+                        "discounted_shaping_return": row["discounted_shaping"],
+                        "discounted_total_return": row["discounted_total"],
+                        "outcome_score": info["outcome_score"],
+                        "reward_compensation": info["reward_compensation"],
+                        "move_actions": row["action_counts"]["move"],
+                        "melee_actions": row["action_counts"]["melee"],
+                        "ranged_actions": row["action_counts"]["ranged"],
+                        "end_turn_actions": row["action_counts"]["end_turn"],
                         "city_hp": info["city_hp"],
                         "alive_attackers": info["alive_attackers"],
                         "unit_hp": json.dumps(info["unit_hp"]),
@@ -288,13 +333,7 @@ class TrainingMonitor(BaseCallback):
                         row["reached_zero_hp"],
                     )
                 )
-                self.pending[index] = dict(
-                    task=0.0,
-                    shaping=0.0,
-                    total=0.0,
-                    actions=0,
-                    reached_zero_hp=False,
-                )
+                self.pending[index] = _new_pending()
         if self.recent:
             self.logger.record(
                 "civ/capture_rate_last_100", np.mean([x[0] for x in self.recent])
@@ -417,6 +456,7 @@ def train(
         "eval_every": eval_every,
         "validation_seeds": list(validation_seeds),
         "config": config.to_dict(),
+        "reward_parameters": reward_parameters(config),
         "contract_versions": contract_versions(),
         "scenario": "initial-siege",
         "scenario_version": 1,
@@ -579,6 +619,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume-from", type=Path)
     parser.add_argument("--experiment-root", type=Path)
     parser.add_argument("--stage", default="standalone")
+    parser.add_argument(
+        "--reward-preset", choices=REWARD_PRESETS, default="turn-damage-v2"
+    )
     args = parser.parse_args(argv)
     try:
         result = train(
@@ -590,6 +633,7 @@ def main(argv: list[str] | None = None) -> int:
             resume_from=args.resume_from,
             experiment_root=args.experiment_root,
             stage=args.stage,
+            config=AgentConfig(reward_preset=args.reward_preset),
         )
         print(json.dumps(result.to_dict(), indent=2, allow_nan=False))
         return 0

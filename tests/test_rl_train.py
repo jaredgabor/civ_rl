@@ -40,6 +40,7 @@ def test_training_updates_saves_logs_and_reloads_in_fresh_process(tmp_path) -> N
     assert manifest["status"] == "complete"
     assert manifest["result"]["actual_timesteps"] == 320
     assert manifest["config"] == SMOKE.to_dict()
+    assert manifest["reward_parameters"]["preset"] == "turn-damage-v2"
     assert (root / "selection.json").exists()
     assert list((root / "logs").glob("events.out.tfevents.*"))
     with (root / "logs" / "progress.csv").open() as stream:
@@ -63,6 +64,23 @@ def test_training_updates_saves_logs_and_reloads_in_fresh_process(tmp_path) -> N
     )
     assert all(
         row["reached_zero_hp_uncaptured"] in ("True", "False") for row in episodes
+    )
+    assert all(
+        math.isclose(
+            float(row["discounted_task_return"]),
+            float(row["outcome_score"]),
+            abs_tol=1e-9,
+        )
+        for row in episodes
+    )
+    assert all(abs(float(row["discounted_shaping_return"])) < 1e-9 for row in episodes)
+    assert all(
+        sum(
+            int(row[f"{kind}_actions"])
+            for kind in ("move", "melee", "ranged", "end_turn")
+        )
+        == int(row["actions"])
+        for row in episodes
     )
     initial = MaskablePPO.load(root / "checkpoints" / "initial.zip", device="cpu")
     latest = MaskablePPO.load(root / "checkpoints" / "latest.zip", device="cpu")

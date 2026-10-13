@@ -52,7 +52,8 @@ document arithmetic and whitespace checked.
 | Reward follow-up | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
 | RE01 | Complete | Focused reward/codec/env/config: 50 passed; full RL-enabled suite: 220 passed; Ruff lint/format and diff checks passed. | 36th observed feature is accepted action count/140; config, observation, and reward contracts are v2; action contract stays v1. Named `legacy` and `turn-damage-v2` presets use the same 36-feature input. V2 terminal task reward cancels action discount; potential shaping is unchanged. No engine change. |
-| RE02 | Next | — | Extend diagnostics, training/evaluation metadata, and budget controls. |
+| RE02 | Complete | Focused evaluation/train/budget: 16 passed; full RL-enabled suite: 223 passed; Ruff lint/format and diff checks passed. | Training CSV records discounted returns, outcome score, compensation, action mix, and transient zero-HP status. Evaluation v2 adds capture-only action statistics and timeout damage metrics; manifests and replay sidecars record reward coefficients. Train/evaluate CLIs select presets, old checkpoints fail contract checks, and standalone evaluation time can be charged to the existing ledger. Same-preset continuation and mismatched-preset rejection tested. |
+| RE03 | Next | — | Build historical/new comparison utility and preflight; no large pilot yet. |
 
 Current blockers: The pilot did not demonstrate learning. The proposed reward
 experiment is documented for review and is not yet implemented or tested.

@@ -153,6 +153,40 @@ class ExperimentBudget:
             item["elapsed_seconds"] = elapsed_seconds
             self._save(data)
 
+    def charge_evaluation(
+        self, directory: str | Path, *, elapsed_seconds: float
+    ) -> None:
+        """Add one completed standalone evaluation without altering old runs."""
+        name = self._name(directory)
+        if not math.isfinite(elapsed_seconds) or elapsed_seconds < 0:
+            raise ValueError(
+                "evaluation elapsed_seconds must be finite and nonnegative"
+            )
+        with self._locked():
+            data = self._load()
+            if any(item["status"] == "running" for item in data["runs"]):
+                raise RuntimeError("an experiment run is still active")
+            if any(item["directory"] == name for item in data["runs"]):
+                raise FileExistsError(f"experiment already contains run {name}")
+            remaining = self.max_seconds - sum(
+                item["elapsed_seconds"] for item in data["runs"]
+            )
+            if remaining <= 0:
+                raise ValueError("the shared experiment wall-time cap is exhausted")
+            data["runs"].append(
+                {
+                    "directory": name,
+                    "seed": None,
+                    "stage": "evaluation",
+                    "status": "complete",
+                    "requested_actions": 0,
+                    "reserved_actions": 0,
+                    "actual_actions": 0,
+                    "elapsed_seconds": elapsed_seconds,
+                }
+            )
+            self._save(data)
+
     def summary(self) -> dict:
         with self._locked():
             data = self._load()

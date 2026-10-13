@@ -15,11 +15,12 @@ from time import perf_counter
 import numpy as np
 
 from debug.formatting import format_action, format_event, format_snapshot
+from engine.actions import EndTurn, MeleeAttack, Move, RangedAttack
 from engine.game import Game
 from engine.traces import INITIAL_VICTORY_TRACE
 from engine.types import Outcome
 from replay.record import ReplayPlayer, ReplayRecord, record_game
-from rl.actions import normalize_action_id
+from rl.actions import decode_action, normalize_action_id
 from rl.baselines import (
     ModelPolicy,
     Policy,
@@ -30,8 +31,10 @@ from rl.baselines import (
     preserve_random_state,
     seed_sampling,
 )
-from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.config import REWARD_PRESETS, AgentConfig, contract_versions, validate_seed
 from rl.env import MAX_LEGAL_ACTIONS, CivSiegeEnv
+from rl.experiment import ExperimentBudget
+from rl.rewards import reward_parameters
 
 SEED_BANKS = {
     "smoke": tuple(range(30_000, 30_005)),
@@ -59,6 +62,19 @@ class EpisodeMetrics:
     zero_hp_uncaptured: bool
     reached_zero_hp_uncaptured: bool
     action_sequence_sha256: str
+    discounted_total_return: float
+    outcome_score: float
+    reward_compensation: float
+    action_counts: dict[str, int]
+
+
+def action_kind(action_id: int) -> str:
+    return {
+        Move: "move",
+        MeleeAttack: "melee",
+        RangedAttack: "ranged",
+        EndTurn: "end_turn",
+    }[type(decode_action(action_id))]
 
 
 def wilson_interval(successes: int, episodes: int) -> tuple[float, float]:
@@ -103,6 +119,9 @@ class EvaluationReport:
             for item in self.episodes
             if item.outcome == Outcome.CITY_CAPTURED.value
         ]
+        timeouts = [
+            item for item in self.episodes if item.outcome == Outcome.TURN_LIMIT.value
+        ]
         count = len(self.episodes)
         return {
             "policy": self.policy,
@@ -117,6 +136,28 @@ class EvaluationReport:
             "mean_capture_turn": None
             if not captures
             else float(np.mean([item.turn for item in captures])),
+            "median_capture_turn": None
+            if not captures
+            else float(np.median([item.turn for item in captures])),
+            "mean_capture_actions": None
+            if not captures
+            else float(np.mean([item.action_count for item in captures])),
+            "median_capture_actions": None
+            if not captures
+            else float(np.median([item.action_count for item in captures])),
+            "mean_timeout_city_hp": None
+            if not timeouts
+            else float(np.mean([item.city_hp for item in timeouts])),
+            "timeout_with_damage_fraction": None
+            if not timeouts
+            else sum(item.city_hp < 100 for item in timeouts) / len(timeouts),
+            "reached_zero_hp_uncaptured_count": sum(
+                item.reached_zero_hp_uncaptured for item in self.episodes
+            ),
+            "action_counts": {
+                kind: sum(item.action_counts[kind] for item in self.episodes)
+                for kind in ("move", "melee", "ranged", "end_turn")
+            },
             "mean_actions": float(
                 np.mean([item.action_count for item in self.episodes])
             ),
@@ -137,10 +178,11 @@ class EvaluationReport:
 
     def to_dict(self) -> dict:
         return {
-            "evaluation_version": 1,
+            "evaluation_version": 2,
             "contract_versions": contract_versions(),
             "seed_bank_version": SEED_BANK_VERSION,
             "config": self.config.to_dict(),
+            "reward_parameters": reward_parameters(self.config),
             "summary": self.summary,
             "episodes": [asdict(item) for item in self.episodes],
             "representative_replays": {
@@ -210,6 +252,9 @@ def evaluate(
                     else None
                 )
                 reward_steps = []
+                action_counts = {
+                    kind: 0 for kind in ("move", "melee", "ranged", "end_turn")
+                }
                 reached_zero_hp_uncaptured = False
                 for step in range(MAX_LEGAL_ACTIONS):
                     mask = env.action_masks()
@@ -256,8 +301,11 @@ def evaluate(
                             "task_reward": info["task_reward"],
                             "shaping_reward": info["shaping_reward"],
                             "reward": reward,
+                            "outcome_score": info["outcome_score"],
+                            "reward_compensation": info["reward_compensation"],
                         }
                     )
+                    action_counts[action_kind(action_id)] += 1
                     if terminated:
                         break
                 else:
@@ -268,6 +316,14 @@ def evaluate(
                 city = snapshot.cities[0]
                 task_return = sum(item["task_reward"] for item in reward_steps)
                 shaping_return = sum(item["shaping_reward"] for item in reward_steps)
+                discounted_task = sum(
+                    config.gamma**i * item["task_reward"]
+                    for i, item in enumerate(reward_steps)
+                )
+                discounted_shaping = sum(
+                    config.gamma**i * item["shaping_reward"]
+                    for i, item in enumerate(reward_steps)
+                )
                 episodes.append(
                     EpisodeMetrics(
                         seed,
@@ -278,14 +334,8 @@ def evaluate(
                         task_return,
                         shaping_return,
                         task_return + shaping_return,
-                        sum(
-                            config.gamma**i * item["task_reward"]
-                            for i, item in enumerate(reward_steps)
-                        ),
-                        sum(
-                            config.gamma**i * item["shaping_reward"]
-                            for i, item in enumerate(reward_steps)
-                        ),
+                        discounted_task,
+                        discounted_shaping,
                         sum(unit.alive for unit in snapshot.units),
                         tuple(unit.hp for unit in snapshot.units),
                         city.hp,
@@ -296,6 +346,10 @@ def evaluate(
                                 [item["action_id"] for item in reward_steps]
                             ).encode()
                         ).hexdigest(),
+                        discounted_task + discounted_shaping,
+                        info["outcome_score"],
+                        info["reward_compensation"],
+                        action_counts,
                     )
                 )
                 # Keep the first example of each outcome, not the most flattering one.
@@ -304,9 +358,11 @@ def evaluate(
                     record = record_game(env.game)
                     replays[key] = record
                     sidecars[key] = {
+                        "sidecar_version": 2,
                         "replay_digest": record.digest,
                         "contract_versions": contract_versions(),
                         "config": config.to_dict(),
+                        "reward_parameters": reward_parameters(config),
                         "policy": policy.label,
                         "sampling_seed": seed,
                         "engine_seed": engine_seed,
@@ -403,11 +459,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-seed", type=int, default=0)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--render", action="store_true")
+    parser.add_argument("--reward-preset", choices=REWARD_PRESETS)
+    parser.add_argument("--experiment-root", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.render and args.output is None:
             raise ValueError("--render requires --output")
-        config = AgentConfig()
+        if args.experiment_root is not None and args.output is None:
+            raise ValueError("--experiment-root requires --output")
+        budget = None
+        if args.experiment_root is not None:
+            budget = ExperimentBudget(args.experiment_root)
+            budget._name(args.output)
+            if budget.summary()["remaining_seconds"] <= 0:
+                raise ValueError("the shared experiment wall-time cap is exhausted")
+        if args.model is not None and args.reward_preset is not None:
+            raise ValueError("a saved model uses the reward preset in its manifest")
+        config = AgentConfig(reward_preset=args.reward_preset or "turn-damage-v2")
         if args.model is not None:
             policy = ModelPolicy.load(args.model)
             config = policy.config
@@ -422,11 +490,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         deterministic = mode == "deterministic"
         seeds = SEED_BANKS[args.bank][:1] if deterministic else SEED_BANKS[args.bank]
+        started = perf_counter()
         report = evaluate(
             policy, sampling_seeds=seeds, deterministic=deterministic, config=config
         )
         if args.output is not None:
             save_report(report, args.output, render=args.render)
+        if budget is not None:
+            budget.charge_evaluation(
+                args.output, elapsed_seconds=perf_counter() - started
+            )
         print(json.dumps(report.summary, indent=2, allow_nan=False))
         return 0
     except (ValueError, RuntimeError, OSError, KeyError) as error:
