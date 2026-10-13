@@ -53,6 +53,21 @@ reward configuration. The 200-seed final bank is reserved for the later
 confirmation experiment. Checkpoints support further work, but the runner does
 not claim bit-for-bit continuation of an interrupted PPO rollout.
 
+For a staged experiment, pass `--experiment-root outputs/rl/r06-seed0` and put
+each `--output` in a fresh directory beneath it. The shared
+`experiment.json` ledger reserves full rollouts before each run, records actual
+actions and wall time afterward, and enforces the approved 3,000,000-action /
+7,200-second limits across runs. A run stops at the next safe training step
+after its remaining wall time expires, so a small overrun is possible. A
+completed run can be continued with
+`--resume-from outputs/rl/r06-seed0/<prior-run>/checkpoints/latest.zip`;
+`--steps` then means additional actions. The new run retains the previous
+selected checkpoint as a candidate, validates matching configuration and
+validation seeds, and records its parent checkpoint. The weights and optimizer
+continue, while environment and sampling streams restart. The ledger blocks
+new runs if a process dies before its reservation is finalized, so that
+interrupted work must be reconciled before spending more of the budget.
+
 Run the verified victory script with `uv run --locked python -m debug.cli --trace initial-victory`. It prints the opening state and every action, event, and resulting state. `--trace melee-only-defeat` and `--trace initial-timeout` select the other named scripts. For a custom action list, use `--actions path/to/actions.json --scenario initial-siege`; the JSON file is an array of objects such as `{"kind":"move","unit_id":0,"destination":[3,2]}`.
 
 For a headless visual frame, `DebugRenderer` in `render.debug_renderer` accepts a `Game.snapshot()` plus optional last action/events. `render_rgb_array(snapshot)` returns a `uint8` RGB array shaped `(height, width, 3)` (default 700×1100×3). `save_png(snapshot, path)` writes only to an explicit caller-supplied `.png` path; no render method opens a window or saves by default.

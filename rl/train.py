@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import platform
+import shutil
 import subprocess
 from collections import deque
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from rl.baselines import ModelPolicy, cpu_threads
 from rl.config import AgentConfig, contract_versions, validate_seed
 from rl.env import CivSiegeEnv
 from rl.evaluate import SEED_BANKS, evaluate, save_report, selection_score
+from rl.experiment import ExperimentBudget
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +33,8 @@ class TrainingResult:
     directory: Path
     requested_timesteps: int
     actual_timesteps: int
+    start_timesteps: int
+    cumulative_timesteps: int
     optimizer_updates: int
     elapsed_seconds: float
     training_seconds: float
@@ -46,6 +50,8 @@ class TrainingResult:
             "directory": str(self.directory),
             "requested_timesteps": self.requested_timesteps,
             "actual_timesteps": self.actual_timesteps,
+            "start_timesteps": self.start_timesteps,
+            "cumulative_timesteps": self.cumulative_timesteps,
             "optimizer_updates": self.optimizer_updates,
             "elapsed_seconds": self.elapsed_seconds,
             "training_seconds": self.training_seconds,
@@ -89,6 +95,34 @@ def _provenance() -> dict:
             )
         },
     }
+
+
+def _resume_parent(
+    checkpoint: Path,
+    *,
+    seed: int,
+    config: AgentConfig,
+    validation_seeds: tuple[int, ...],
+) -> tuple[dict, tuple]:
+    if checkpoint.name != "latest.zip" or not checkpoint.is_file():
+        raise ValueError("resume from a completed run's latest.zip checkpoint")
+    parent = json.loads((checkpoint.parent.parent / "manifest.json").read_text())
+    if parent.get("status") != "complete":
+        raise ValueError("parent training run must be complete")
+    if (
+        parent.get("seed") != seed
+        or parent.get("contract_versions") != contract_versions()
+        or AgentConfig.from_dict(parent["config"]) != config
+        or tuple(parent.get("validation_seeds", ())) != validation_seeds
+    ):
+        raise ValueError(
+            "parent seed, config, contracts, and validation bank must match"
+        )
+    selection = json.loads((checkpoint.parent.parent / "selection.json").read_text())
+    score = tuple(-math.inf if item is None else item for item in selection["score"])
+    if len(score) != 3 or not (checkpoint.parent / "selected.zip").is_file():
+        raise ValueError("parent run lacks a valid selected checkpoint")
+    return parent, score
 
 
 class TrainingMonitor(BaseCallback):
@@ -152,6 +186,8 @@ class TrainingMonitor(BaseCallback):
     def evaluate_checkpoint(self) -> None:
         started = perf_counter()
         step = self.model.num_timesteps
+        if step > 0:
+            self.model.save(self.directory / "checkpoints" / "latest.zip")
         policy = ModelPolicy(
             self.model, label=f"checkpoint-seed-{self.seed}", config=self.config
         )
@@ -301,8 +337,11 @@ def train(
     eval_every: int = 25_000,
     validation_seeds: tuple[int, ...] = SEED_BANKS["validation"],
     max_seconds: float | None = None,
+    resume_from: str | Path | None = None,
+    experiment_root: str | Path | None = None,
+    stage: str = "standalone",
 ) -> TrainingResult:
-    """Create a fresh experiment; always retain initial, latest and selected weights."""
+    """Train one labeled segment; preserve its checkpoints and budget charge."""
     validate_seed(seed)
     validate_seed(seed + config.n_envs - 1)
     if type(total_timesteps) is not int or total_timesteps <= 0:
@@ -321,7 +360,41 @@ def train(
         or max_seconds <= 0
     ):
         raise ValueError("max_seconds must be finite and positive")
-    directory = Path(directory)
+    directory = Path(directory).resolve()
+    if directory.exists():
+        raise FileExistsError(directory)
+    checkpoint = None if resume_from is None else Path(resume_from).resolve()
+    parent_manifest = None
+    inherited_score = None
+    start_timesteps = 0
+    if checkpoint is not None:
+        parent_manifest, inherited_score = _resume_parent(
+            checkpoint,
+            seed=seed,
+            config=config,
+            validation_seeds=validation_seeds,
+        )
+        start_timesteps = parent_manifest["result"]["cumulative_timesteps"]
+    segment_seed = (
+        seed
+        if checkpoint is None
+        else (seed + start_timesteps) % (2**32 - config.n_envs)
+    )
+    budget = None
+    if experiment_root is not None:
+        budget = ExperimentBudget(experiment_root)
+        if checkpoint is not None and not checkpoint.is_relative_to(budget.root):
+            raise ValueError("resume checkpoint must belong to this experiment")
+        remaining_seconds = budget.claim(
+            directory,
+            seed=seed,
+            stage=stage,
+            requested_actions=total_timesteps,
+            rollout_size=config.n_envs * config.n_steps,
+        )
+        max_seconds = (
+            min(max_seconds, remaining_seconds) if max_seconds else remaining_seconds
+        )
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "checkpoints").mkdir()
     (directory / "validation").mkdir()
@@ -329,8 +402,16 @@ def train(
         "version": 1,
         "status": "running",
         "seed": seed,
-        "initial_environment_seeds": [seed + i for i in range(config.n_envs)],
+        "segment_seed": segment_seed,
+        "initial_environment_seeds": [segment_seed + i for i in range(config.n_envs)],
+        "start_timesteps": start_timesteps,
         "requested_timesteps": total_timesteps,
+        "stage": stage,
+        "experiment_root": None if budget is None else str(budget.root),
+        "parent_checkpoint": None if checkpoint is None else str(checkpoint),
+        "parent_checkpoint_sha256": None
+        if checkpoint is None
+        else hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
         "eval_every": eval_every,
         "validation_seeds": list(validation_seeds),
         "config": config.to_dict(),
@@ -342,7 +423,7 @@ def train(
             "stochastic_capture_rate",
             "earlier_capture_turn",
         ],
-        "resume_semantics": "checkpoints support new training runs; exact rollout/RNG continuation is not claimed",
+        "resume_semantics": "weight/optimizer continuation in a new run; rollout and RNG trajectory restart, so bitwise uninterrupted equivalence is not claimed",
         "provenance": _provenance(),
     }
     _write_json(directory / "manifest.json", manifest)
@@ -350,33 +431,45 @@ def train(
     previous_threads = torch.get_num_threads()
     vec = None
     monitor = None
+    model = None
+    budget_finished = False
     try:
         with cpu_threads(config.torch_threads):
             vec = DummyVecEnv(
                 [lambda: CivSiegeEnv(config=config) for _ in range(config.n_envs)]
             )
-            model = MaskablePPO(
-                "MlpPolicy",
-                vec,
-                device="cpu",
-                seed=seed,
-                learning_rate=config.learning_rate,
-                n_steps=config.n_steps,
-                batch_size=config.batch_size,
-                n_epochs=config.n_epochs,
-                gamma=config.gamma,
-                gae_lambda=config.gae_lambda,
-                clip_range=config.clip_range,
-                ent_coef=config.ent_coef,
-                vf_coef=config.vf_coef,
-                max_grad_norm=config.max_grad_norm,
-                policy_kwargs={
-                    "net_arch": {
-                        "pi": list(config.hidden_sizes),
-                        "vf": list(config.hidden_sizes),
-                    }
-                },
-            )
+            if checkpoint is None:
+                model = MaskablePPO(
+                    "MlpPolicy",
+                    vec,
+                    device="cpu",
+                    seed=segment_seed,
+                    learning_rate=config.learning_rate,
+                    n_steps=config.n_steps,
+                    batch_size=config.batch_size,
+                    n_epochs=config.n_epochs,
+                    gamma=config.gamma,
+                    gae_lambda=config.gae_lambda,
+                    clip_range=config.clip_range,
+                    ent_coef=config.ent_coef,
+                    vf_coef=config.vf_coef,
+                    max_grad_norm=config.max_grad_norm,
+                    policy_kwargs={
+                        "net_arch": {
+                            "pi": list(config.hidden_sizes),
+                            "vf": list(config.hidden_sizes),
+                        }
+                    },
+                )
+            else:
+                model = MaskablePPO.load(
+                    checkpoint, env=vec, device="cpu", seed=segment_seed
+                )
+                if model.num_timesteps != start_timesteps:
+                    raise ValueError(
+                        "resume checkpoint step count differs from manifest"
+                    )
+            starting_updates = model._n_updates
             model.set_logger(configure(str(directory / "logs"), ["csv", "tensorboard"]))
             model.save(directory / "checkpoints" / "initial.zip")
             monitor = TrainingMonitor(
@@ -389,10 +482,26 @@ def train(
                 started=started,
             )
             monitor.init_callback(model)
+            monitor.next_eval = start_timesteps + eval_every
+            if checkpoint is not None:
+                monitor.best_score = inherited_score
+                shutil.copy2(
+                    checkpoint.parent / "selected.zip",
+                    directory / "checkpoints" / "selected.zip",
+                )
+                inherited_selection = json.loads(
+                    (checkpoint.parent.parent / "selection.json").read_text()
+                )
+                inherited_selection["inherited_from"] = str(checkpoint.parent.parent)
+                _write_json(directory / "selection.json", inherited_selection)
             monitor.evaluate_checkpoint()
             initial_evaluation_seconds = monitor.evaluation_seconds
             learning_started = perf_counter()
-            model.learn(total_timesteps=total_timesteps, callback=monitor)
+            model.learn(
+                total_timesteps=total_timesteps,
+                callback=monitor,
+                reset_num_timesteps=checkpoint is None,
+            )
             learning_seconds = perf_counter() - learning_started
             evaluation_during_learning = (
                 monitor.evaluation_seconds - initial_evaluation_seconds
@@ -407,15 +516,18 @@ def train(
             model.logger.dump(step=model.num_timesteps)
             elapsed = perf_counter() - started
             training_seconds = learning_seconds - evaluation_during_learning
+            segment_actions = model.num_timesteps - start_timesteps
             result = TrainingResult(
                 directory,
                 total_timesteps,
+                segment_actions,
+                start_timesteps,
                 model.num_timesteps,
-                model._n_updates,
+                model._n_updates - starting_updates,
                 elapsed,
                 training_seconds,
                 monitor.evaluation_seconds,
-                model.num_timesteps / training_seconds,
+                segment_actions / training_seconds,
                 monitor.completed_episodes,
                 monitor.invalid_actions,
                 monitor.evaluations,
@@ -424,11 +536,28 @@ def train(
             manifest["status"] = "complete"
             manifest["result"] = result.to_dict()
             _write_json(directory / "manifest.json", manifest)
+            if budget is not None:
+                budget.finish(
+                    directory,
+                    actual_actions=segment_actions,
+                    elapsed_seconds=elapsed,
+                    status="complete",
+                )
+                budget_finished = True
             return result
     except BaseException as error:
         manifest["status"] = "failed"
         manifest["error"] = f"{type(error).__name__}: {error}"
         _write_json(directory / "manifest.json", manifest)
+        if budget is not None and not budget_finished:
+            budget.finish(
+                directory,
+                actual_actions=0
+                if model is None
+                else max(0, model.num_timesteps - start_timesteps),
+                elapsed_seconds=perf_counter() - started,
+                status="failed",
+            )
         raise
     finally:
         if monitor is not None:
@@ -445,6 +574,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--eval-every", type=int, default=25_000)
     parser.add_argument("--max-seconds", type=float)
+    parser.add_argument("--resume-from", type=Path)
+    parser.add_argument("--experiment-root", type=Path)
+    parser.add_argument("--stage", default="standalone")
     args = parser.parse_args(argv)
     try:
         result = train(
@@ -453,6 +585,9 @@ def main(argv: list[str] | None = None) -> int:
             directory=args.output,
             eval_every=args.eval_every,
             max_seconds=args.max_seconds,
+            resume_from=args.resume_from,
+            experiment_root=args.experiment_root,
+            stage=args.stage,
         )
         print(json.dumps(result.to_dict(), indent=2, allow_nan=False))
         return 0
