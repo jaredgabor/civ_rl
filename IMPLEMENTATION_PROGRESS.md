@@ -55,10 +55,26 @@ document arithmetic and whitespace checked.
 | RE02 | Complete | Focused evaluation/train/budget: 16 passed; full RL-enabled suite: 223 passed; Ruff lint/format and diff checks passed. | Training CSV records discounted returns, outcome score, compensation, action mix, and transient zero-HP status. Evaluation v2 adds capture-only action statistics and timeout damage metrics; manifests and replay sidecars record reward coefficients. Train/evaluate CLIs select presets, old checkpoints fail contract checks, and standalone evaluation time can be charged to the existing ledger. Same-preset continuation and mismatched-preset rejection tested. |
 | RE03 | Complete | Focused reward/evaluation/comparison: 21 passed; full RL-enabled suite: 227 passed; Ruff lint/format and diff checks passed. 1,024-action v2 training preflight: 10 updates, 8 completed episodes, zero invalid requests; fresh-process reload and verified comparison export passed. | `rl.compare` reads v1/v2 saved validation reports without checkpoint loading, marks exact/unmatched steps, handles missing historical fields, and plots gameplay outcomes. The saved pilot's final 0/50 captures and 139.88 actions/game were reproduced. Preflight latest had 0/50 captures and deterministic timeout; it is too short for a learning claim. See `R06_REWARD_PREFLIGHT_REPORT.md`. Shared ledger now records 250,880 training actions. |
 
-Current blockers: Reward implementation and preflight are complete, but the
-1,024-action smoke did not demonstrate learning. The matched 249,856-action
-pilots have not run, so no causal result about reward effectiveness exists yet.
+R06 reward experiment Stages A–B (2026-10-13): Complete. V2 and legacy-36 each
+trained from identical initial weights for 249,856 actions in matching segments.
+Each first reached 50/50 validation captures at 35,840 actions. Selected v2
+step 61,440 and selected legacy step 112,640 both captured on turn 2 and won
+50/50 on fresh-process stochastic validation; both 10-action deterministic
+victory replays verified against the engine. Final latest checkpoints won 50/50
+and 49/50 respectively; original 35-feature pilot stayed 0/50. Training had
+zero invalid requests and finite reward/optimizer diagnostics. Matched
+comparison covered all 12 checkpoint steps. Shared ledger: 750,592 actions
+used, 2,249,408 remaining; 1,358.56 s charged, 5,841.44 s remaining.
+See `R06_REWARD_SEED0_COMPARISON.md` and the ignored artifacts under
+`outputs/rl/r06-seed0-20261013/`. The reserved 200-game final bank was not
+used. No engine, reward, observation, or trainer code was changed in these
+experiment stages.
 
-Next work: R06 reward experiment Stage A, then Stage B under the existing budget
-and documented review boundary. Do not claim success or run three-seed
-confirmation based on the preflight.
+Current blockers: None for the completed seed-0 experiment. The original main
+milestone (2/3 training seeds with high held-out capture rate) is not yet
+evaluated.
+
+Next work: Review the matched pilot report at the Stage B boundary. Stage C
+would train seeds 1 and 2 for both presets with frozen settings and equal
+budgets, then use the reserved final bank on selected checkpoints. Do not run
+Stage C as part of Stages A–B.

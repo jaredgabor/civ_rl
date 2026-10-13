@@ -1,6 +1,7 @@
 # Turn-aware capture and deadline-damage reward experiment
 
-Status: RE01–RE03 implemented and tested; Stage A and B pilots pending.
+Status: RE01–RE03 and seed-0 Stages A–B complete; Stage C awaits the review
+boundary. See `R06_REWARD_SEED0_COMPARISON.md` for measured results.
 This document specifies the next R06 experiment. A budgeted 1,024-action v2
 preflight completed, but it is too short to assess learning.
 It supplements `RL_IMPLEMENTATION_PLAN.md`; the completed v1 pilot remains
