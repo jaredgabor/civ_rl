@@ -14,6 +14,7 @@ from engine.traces import INITIAL_VICTORY_TRACE
 from rl.actions import encode_action, normalize_action_id
 from rl.config import AgentConfig, contract_versions, validate_seed
 from rl.env import CivSiegeEnv
+from rl.environment_spec import EnvironmentSpec
 
 
 @contextmanager
@@ -129,8 +130,16 @@ class UntrainedPolicy:
 class ModelPolicy:
     """A masked trained or in-memory policy with a stable evaluation label."""
 
-    def __init__(self, model: MaskablePPO, *, label: str, config: AgentConfig):
+    def __init__(
+        self,
+        model: MaskablePPO,
+        *,
+        label: str,
+        config: AgentConfig,
+        environment: EnvironmentSpec = EnvironmentSpec(),
+    ):
         self.model, self.label, self.config = model, label, config
+        self.environment = environment
 
     @classmethod
     def load(cls, checkpoint: str | Path) -> "ModelPolicy":
@@ -138,6 +147,12 @@ class ModelPolicy:
         manifest = json.loads((checkpoint.parent.parent / "manifest.json").read_text())
         if manifest["contract_versions"] != contract_versions():
             raise ValueError("checkpoint contract versions do not match this code")
+        if "environment_spec" in manifest:
+            environment = EnvironmentSpec.from_dict(manifest["environment_spec"])
+        elif manifest.get("version") == 1:
+            environment = EnvironmentSpec()  # Historical manifests are canonical.
+        else:
+            raise ValueError("checkpoint manifest lacks environment specification")
         config = AgentConfig.from_dict(manifest["config"])
         model = MaskablePPO.load(checkpoint, device="cpu")
         probe = CivSiegeEnv(config=config)
@@ -149,7 +164,12 @@ class ModelPolicy:
                 raise ValueError("checkpoint observation/action spaces do not match")
         finally:
             probe.close()
-        return cls(model, label=f"checkpoint-seed-{manifest['seed']}", config=config)
+        return cls(
+            model,
+            label=f"checkpoint-seed-{manifest['seed']}",
+            config=config,
+            environment=environment,
+        )
 
     def choose(self, observation, mask, *, step, deterministic, rng) -> int:
         action, _ = self.model.predict(

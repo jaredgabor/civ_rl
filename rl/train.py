@@ -24,8 +24,16 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 from rl.baselines import ModelPolicy, cpu_threads
 from rl.config import REWARD_PRESETS, AgentConfig, contract_versions, validate_seed
 from rl.env import CivSiegeEnv
+from rl.environment_spec import EnvironmentSpec, PlacementSuite
 from rl.evaluate import SEED_BANKS, action_kind, evaluate, save_report, selection_score
 from rl.experiment import ExperimentBudget
+from rl.placement_evaluate import (
+    build_cases,
+    cases_digest,
+    evaluate_cases,
+    placement_selection_score,
+    save_placement_report,
+)
 from rl.rewards import reward_parameters
 
 
@@ -118,6 +126,8 @@ def _resume_parent(
     seed: int,
     config: AgentConfig,
     validation_seeds: tuple[int, ...],
+    environment: EnvironmentSpec = EnvironmentSpec(),
+    validation_case_digests: dict | None = None,
 ) -> tuple[dict, tuple]:
     if checkpoint.name != "latest.zip" or not checkpoint.is_file():
         raise ValueError("resume from a completed run's latest.zip checkpoint")
@@ -129,13 +139,21 @@ def _resume_parent(
         or parent.get("contract_versions") != contract_versions()
         or AgentConfig.from_dict(parent["config"]) != config
         or tuple(parent.get("validation_seeds", ())) != validation_seeds
+        or EnvironmentSpec.from_dict(
+            parent.get("environment_spec", EnvironmentSpec().to_dict())
+        )
+        != environment
+        or parent.get("validation_case_digests") != validation_case_digests
     ):
         raise ValueError(
             "parent seed, config, contracts, and validation bank must match"
         )
     selection = json.loads((checkpoint.parent.parent / "selection.json").read_text())
     score = tuple(-math.inf if item is None else item for item in selection["score"])
-    if len(score) != 3 or not (checkpoint.parent / "selected.zip").is_file():
+    if (
+        len(score) != (5 if environment.mode == "train_pool" else 3)
+        or not (checkpoint.parent / "selected.zip").is_file()
+    ):
         raise ValueError("parent run lacks a valid selected checkpoint")
     return parent, score
 
@@ -151,6 +169,8 @@ class TrainingMonitor(BaseCallback):
         seed: int,
         eval_every: int,
         validation_seeds: tuple[int, ...],
+        environment: EnvironmentSpec = EnvironmentSpec(),
+        suite: PlacementSuite | None = None,
         max_seconds: float | None,
         started: float,
     ) -> None:
@@ -160,6 +180,8 @@ class TrainingMonitor(BaseCallback):
         self.seed = seed
         self.eval_every = eval_every
         self.validation_seeds = validation_seeds
+        self.environment = environment
+        self.suite = suite
         self.max_seconds = max_seconds
         self.started = started
         self.next_eval = eval_every
@@ -178,6 +200,10 @@ class TrainingMonitor(BaseCallback):
                 "timesteps",
                 "environment",
                 "engine_seed",
+                "layout_id",
+                "split",
+                "suite_digest",
+                "distance_stratum",
                 "outcome",
                 "turn",
                 "actions",
@@ -211,21 +237,57 @@ class TrainingMonitor(BaseCallback):
         if step > 0:
             self.model.save(self.directory / "checkpoints" / "latest.zip")
         policy = ModelPolicy(
-            self.model, label=f"checkpoint-seed-{self.seed}", config=self.config
+            self.model,
+            label=f"checkpoint-seed-{self.seed}",
+            config=self.config,
+            environment=self.environment,
         )
         parent = self.directory / "validation" / f"step-{step:09d}"
-        deterministic = evaluate(
-            policy,
-            sampling_seeds=self.validation_seeds[:1],
-            deterministic=True,
-            config=self.config,
-        )
-        stochastic = evaluate(
-            policy, sampling_seeds=self.validation_seeds, config=self.config
-        )
-        save_report(deterministic, parent / "deterministic")
-        save_report(stochastic, parent / "stochastic")
-        score = selection_score(deterministic, stochastic)
+        if self.environment.mode == "train_pool":
+            placement = evaluate_cases(
+                policy,
+                self.suite,
+                build_cases(self.suite, "placement_validation"),
+                config=self.config,
+            )
+            canonical = evaluate_cases(
+                policy,
+                self.suite,
+                build_cases(self.suite, "canonical_validation"),
+                config=self.config,
+            )
+            save_placement_report(placement, parent / "placement")
+            save_placement_report(canonical, parent / "canonical")
+            score = placement_selection_score(placement, canonical)
+            capture_rate = placement.summary["stochastic"]["capture_rate"]
+            deterministic_captures = placement.summary["deterministic"]["captures"]
+            criteria = [
+                "canonical_retention_gate",
+                "placement_deterministic_rate",
+                "placement_stochastic_rate",
+                "earlier_successful_turn",
+                "fewer_successful_actions",
+            ]
+        else:
+            deterministic = evaluate(
+                policy,
+                sampling_seeds=self.validation_seeds[:1],
+                deterministic=True,
+                config=self.config,
+            )
+            stochastic = evaluate(
+                policy, sampling_seeds=self.validation_seeds, config=self.config
+            )
+            save_report(deterministic, parent / "deterministic")
+            save_report(stochastic, parent / "stochastic")
+            score = selection_score(deterministic, stochastic)
+            capture_rate = stochastic.summary["capture_rate"]
+            deterministic_captures = deterministic.summary["captures"]
+            criteria = [
+                "deterministic_capture",
+                "stochastic_capture_rate",
+                "earlier_capture_turn",
+            ]
         if self.best_score is None or score > self.best_score:
             self.best_score = score
             self.model.save(self.directory / "checkpoints" / "selected.zip")
@@ -233,22 +295,22 @@ class TrainingMonitor(BaseCallback):
                 self.directory / "selection.json",
                 {
                     "step": step,
-                    "criteria": [
-                        "deterministic_capture",
-                        "stochastic_capture_rate",
-                        "earlier_capture_turn",
-                    ],
+                    "criteria": criteria,
                     "score": [None if x == -math.inf else x for x in score],
                     "validation_seeds": list(self.validation_seeds),
+                    "validation_case_digests": None
+                    if self.suite is None
+                    else {
+                        bank: cases_digest(build_cases(self.suite, bank))
+                        for bank in ("placement_validation", "canonical_validation")
+                    },
                 },
             )
         self.evaluations += 1
         self.evaluation_seconds += perf_counter() - started
+        self.logger.record("civ/validation_capture_rate", capture_rate)
         self.logger.record(
-            "civ/validation_capture_rate", stochastic.summary["capture_rate"]
-        )
-        self.logger.record(
-            "civ/validation_deterministic_capture", deterministic.summary["captures"]
+            "civ/validation_deterministic_capture", deterministic_captures
         )
 
     def _on_rollout_start(self) -> None:
@@ -296,6 +358,10 @@ class TrainingMonitor(BaseCallback):
                         "timesteps": self.num_timesteps,
                         "environment": index,
                         "engine_seed": info["engine_seed"],
+                        "layout_id": info["layout_id"],
+                        "split": info["split"],
+                        "suite_digest": info["suite_digest"],
+                        "distance_stratum": info["distance_stratum"],
                         "outcome": info["outcome"],
                         "turn": info["turn"],
                         "actions": row["actions"],
@@ -381,6 +447,8 @@ def train(
     resume_from: str | Path | None = None,
     experiment_root: str | Path | None = None,
     stage: str = "standalone",
+    environment: EnvironmentSpec = EnvironmentSpec(),
+    suite_path: str | Path | None = None,
 ) -> TrainingResult:
     """Train one labeled segment; preserve its checkpoints and budget charge."""
     validate_seed(seed)
@@ -401,6 +469,21 @@ def train(
         or max_seconds <= 0
     ):
         raise ValueError("max_seconds must be finite and positive")
+    if environment.mode not in ("canonical", "train_pool"):
+        raise ValueError("training supports canonical or the accepted training pool")
+    if (environment.mode == "canonical") != (suite_path is None):
+        raise ValueError(
+            "placement training requires one suite path; canonical training requires none"
+        )
+    suite = None if suite_path is None else PlacementSuite.load(suite_path)
+    validation_case_digests = (
+        None
+        if suite is None
+        else {
+            bank: cases_digest(build_cases(suite, bank))
+            for bank in ("placement_validation", "canonical_validation")
+        }
+    )
     directory = Path(directory).resolve()
     if directory.exists():
         raise FileExistsError(directory)
@@ -414,6 +497,8 @@ def train(
             seed=seed,
             config=config,
             validation_seeds=validation_seeds,
+            environment=environment,
+            validation_case_digests=validation_case_digests,
         )
         start_timesteps = parent_manifest["result"]["cumulative_timesteps"]
     segment_seed = (
@@ -440,7 +525,7 @@ def train(
     (directory / "checkpoints").mkdir()
     (directory / "validation").mkdir()
     manifest = {
-        "version": 1,
+        "version": 2,
         "status": "running",
         "seed": seed,
         "segment_seed": segment_seed,
@@ -455,16 +540,25 @@ def train(
         else hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
         "eval_every": eval_every,
         "validation_seeds": list(validation_seeds),
+        "environment_spec": environment.to_dict(),
+        "suite_path": None if suite is None else str(suite.path),
+        "validation_case_digests": validation_case_digests,
         "config": config.to_dict(),
         "reward_parameters": reward_parameters(config),
         "contract_versions": contract_versions(),
-        "scenario": "initial-siege",
+        "scenario": "initial-siege" if suite is None else "open-siege-placements-v1",
         "scenario_version": 1,
-        "checkpoint_selection": [
-            "deterministic_capture",
-            "stochastic_capture_rate",
-            "earlier_capture_turn",
-        ],
+        "checkpoint_selection": (
+            ["deterministic_capture", "stochastic_capture_rate", "earlier_capture_turn"]
+            if suite is None
+            else [
+                "canonical_retention_gate",
+                "placement_deterministic_rate",
+                "placement_stochastic_rate",
+                "earlier_successful_turn",
+                "fewer_successful_actions",
+            ]
+        ),
         "resume_semantics": "weight/optimizer continuation in a new run; rollout and RNG trajectory restart, so bitwise uninterrupted equivalence is not claimed",
         "provenance": _provenance(),
     }
@@ -478,7 +572,12 @@ def train(
     try:
         with cpu_threads(config.torch_threads):
             vec = DummyVecEnv(
-                [lambda: CivSiegeEnv(config=config) for _ in range(config.n_envs)]
+                [
+                    lambda: CivSiegeEnv(
+                        config=config, environment=environment, suite=suite
+                    )
+                    for _ in range(config.n_envs)
+                ]
             )
             if checkpoint is None:
                 model = MaskablePPO(
@@ -520,6 +619,8 @@ def train(
                 seed=seed,
                 eval_every=eval_every,
                 validation_seeds=validation_seeds,
+                environment=environment,
+                suite=suite,
                 max_seconds=max_seconds,
                 started=started,
             )
@@ -618,6 +719,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-seconds", type=float)
     parser.add_argument("--resume-from", type=Path)
     parser.add_argument("--experiment-root", type=Path)
+    parser.add_argument(
+        "--suite", type=Path, help="accepted Step 1 suite; enables placement training"
+    )
     parser.add_argument("--stage", default="standalone")
     parser.add_argument(
         "--reward-preset", choices=REWARD_PRESETS, default="turn-damage-v2"
@@ -634,6 +738,10 @@ def main(argv: list[str] | None = None) -> int:
             experiment_root=args.experiment_root,
             stage=args.stage,
             config=AgentConfig(reward_preset=args.reward_preset),
+            environment=EnvironmentSpec.train_pool()
+            if args.suite
+            else EnvironmentSpec(),
+            suite_path=args.suite,
         )
         print(json.dumps(result.to_dict(), indent=2, allow_nan=False))
         return 0

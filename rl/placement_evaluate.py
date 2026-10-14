@@ -32,6 +32,7 @@ from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, contract_versions, validat
 from rl.env import CivSiegeEnv
 from rl.environment_spec import EnvironmentSpec, PlacementSuite
 from rl.evaluate import action_kind, wilson_interval
+from rl.experiment import ExperimentBudget
 from rl.placement_controller import verify_placement_win
 from rl.rewards import reward_parameters
 
@@ -537,8 +538,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--model-seed", type=int, default=0)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--experiment-root",
+        type=Path,
+        help="charge elapsed evaluation time to a separate Step 1 ledger",
+    )
     args = parser.parse_args(argv)
     try:
+        budget = (
+            None
+            if args.experiment_root is None
+            else ExperimentBudget(args.experiment_root)
+        )
+        if budget is not None:
+            budget._name(args.output)
+            if budget.summary()["remaining_seconds"] <= 0:
+                raise ValueError("Step 1 experiment wall-time cap is exhausted")
+        started = perf_counter()
         suite = PlacementSuite.load(args.suite)
         cases = build_cases(suite, args.bank)
         if args.mode != "all":
@@ -563,6 +579,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         report = evaluate_cases(policy, suite, cases, config=config)
         save_placement_report(report, args.output)
+        if budget is not None:
+            budget.charge_evaluation(
+                args.output, elapsed_seconds=perf_counter() - started
+            )
         print(json.dumps(report.summary, indent=2, allow_nan=False))
         return 0
     except (ValueError, RuntimeError, OSError, KeyError) as error:
