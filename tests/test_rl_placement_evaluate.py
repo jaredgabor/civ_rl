@@ -63,7 +63,13 @@ def test_reference_wins_placement_and_replay_is_standalone(suite, tmp_path):
     sidecar = json.loads((destination / f"{key}.rl.json").read_text())
     assert sidecar["replay_digest"] == saved.digest
     assert sidecar["case"]["case_id"] == case[0].case_id
-    assert report.to_dict()["evaluation_version"] == 3
+    assert report.to_dict()["evaluation_version"] == 4
+    assert (
+        report.summary["by_tag_mode"]["distance_stratum"]["2"]["deterministic"][
+            "captures"
+        ]
+        == 1
+    )
     comparison = compare_saved_reports((destination / "report.json",))
     assert comparison["case_digest"] == report.case_digest
     with pytest.raises(ValueError, match="historical"):

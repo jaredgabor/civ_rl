@@ -1,7 +1,8 @@
 # Step 1 P05 preflight and budget review
 
-Status: P02–P05 implemented and validated. **Stop here for review before P06
-substantial placement training.** The accepted suite is
+Status: P02–P05 implemented and validated. The user approved the recommended
+three-hour cap, and the ledger was migrated without dropping its P05 charges
+before the P06 pilot. The accepted suite is
 `7202ad769defe1cec856b88df3ae6d365f40082000351253521dbf0ecc71f098`.
 All runs below use only the training and validation placements, never the
 reserved final split. Artifacts are under ignored
@@ -80,18 +81,15 @@ checkpoints at approximately 50k-action spacing. The already-charged preflight
 adds 285 seconds; three reserved final banks extrapolate to roughly 600 more
 seconds. Segmented continuations, checkpoint I/O, and hardware variation add
 further overhead. The sum exceeds the proposed 7,200-second cap even before
-contingency. The 3,000,000-action cap itself is adequate if staged targets
-are rounded: three seeds at 990,208 actions plus this 10,240-action smoke
-consume 2,980,864 actions, leaving 19,136 for restarts or extra smoke.
+contingency. The 3,000,000-action cap itself is adequate if staged targets are
+rounded: three seeds at 990,208 cumulative actions consume 2,970,624 actions,
+including the seed-0 smoke, leaving 29,376 for restarts or extra smoke.
 
-**Recommendation for review:** keep the 3,000,000-action cap and full
-validation/final case banks, but raise the Step 1 wall-time cap to **10,800
-seconds (three hours)** before P06. Preserve all preflight charges; do not
-reset the ledger or quietly reduce case coverage. The existing ledger records
-the original 7,200-second limit and should be migrated only after approval.
-If the cap must remain two hours, we should agree on a lower training-action
-target or a less frequent checkpoint schedule *before* the experiment and
-record that as a revised protocol.
+**Approved recommendation:** keep the 3,000,000-action cap and full
+validation/final case banks, and raise the Step 1 wall-time cap to **10,800
+seconds (three hours)**. The migration is recorded in the ledger with its
+reason; the original 10,240 actions and 285.0 seconds remain charged. Case
+coverage was not reduced.
 
 ## Validation and reproducibility
 
@@ -114,6 +112,5 @@ uv run --locked --group rl python -m rl.placement_evaluate \
   --output outputs/rl/<new-evaluation-directory>
 ```
 
-The next decision is whether to approve the three-hour wall-time cap (with
-the same action cap and case banks) or choose a smaller/fewer-checkpoint
-P06 experiment. No P06 training has begun.
+The subsequent P06 pilot and its review are documented separately in
+`STEP1_P06_PILOT_REPORT.md`.

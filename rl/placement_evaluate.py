@@ -37,7 +37,7 @@ from rl.placement_controller import verify_placement_win
 from rl.rewards import reward_parameters
 
 CASE_BANK_VERSION = 1
-REPORT_VERSION = 3
+REPORT_VERSION = 4
 SIDECAR_VERSION = 3
 BANKS = {
     "placement_validation": ("validation", 2, 100_000),
@@ -201,11 +201,42 @@ class PlacementReport:
             }
             for name, values in dimensions.items()
         }
+        tags_by_mode = {
+            name: {
+                str(value): {
+                    mode: _group_summary(
+                        [
+                            row
+                            for row in rows
+                            if row[name] == value
+                            and row["deterministic"] == (mode == "deterministic")
+                        ]
+                    )
+                    for mode in ("deterministic", "stochastic")
+                }
+                for value in values
+            }
+            for name, values in dimensions.items()
+        }
         if self.bank.startswith("placement"):
             tags["edge_start"] = {
                 edge: _group_summary(
                     [row for row in rows if edge in row["edge_starts"]]
                 )
+                for edge in ("north", "south", "west", "east")
+            }
+            tags_by_mode["edge_start"] = {
+                edge: {
+                    mode: _group_summary(
+                        [
+                            row
+                            for row in rows
+                            if edge in row["edge_starts"]
+                            and row["deterministic"] == (mode == "deterministic")
+                        ]
+                    )
+                    for mode in ("deterministic", "stochastic")
+                }
                 for edge in ("north", "south", "west", "east")
             }
         return {
@@ -221,6 +252,7 @@ class PlacementReport:
                 canonical=self.bank.startswith("canonical"),
             ),
             "by_tag": tags if self.bank.startswith("placement") else {},
+            "by_tag_mode": tags_by_mode if self.bank.startswith("placement") else {},
             "invalid_actions": 0,
             "elapsed_seconds": self.elapsed_seconds,
         }
@@ -494,9 +526,9 @@ def compare_saved_reports(paths: tuple[str | Path, ...]) -> dict:
         raise ValueError("comparison needs at least one report")
     reports = [json.loads(Path(path).read_text()) for path in paths]
     for report in reports:
-        if report.get("evaluation_version") != REPORT_VERSION:
+        if report.get("evaluation_version") not in (3, REPORT_VERSION):
             raise ValueError(
-                "Step 1 comparison requires v3 placement reports; historical reports use rl.compare"
+                "Step 1 comparison requires v3/v4 placement reports; historical older reports use rl.compare"
             )
         if report["summary"]["episodes"] != len(report["episodes"]):
             raise ValueError("report episode count mismatch")
