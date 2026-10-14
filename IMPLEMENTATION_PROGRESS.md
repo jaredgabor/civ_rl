@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: Step 1 varied placements — P06 confirmation complete.
+Current milestone: Step 1 varied placements — P07 handoff complete.
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -113,11 +113,13 @@ whitespace checked.
 | P05 | Complete; cap approved | Full RL-enabled suite: 246 passed; Ruff lint/format and diff checks passed. Full validation baseline runs, 10,240-action real-suite smoke, fresh-process checkpoint reload, representative replay verification, and 89-row mask/reward audit passed. | Reference: 96/96 deterministic and 192/192 sampled placement captures. Random/untrained: 0 placement captures. Frozen 36-feature checkpoint: 2/96 deterministic and 50/192 sampled transfer captures, retaining 50/50 canonical. Smoke: 100 updates, zero illegal requests, 1/96 deterministic and 13/192 sampled placement captures; canonical gate failed. User approved 10,800 s / 3M actions; ledger migration preserved all P05 charges and case banks. See `STEP1_P05_PREFLIGHT_REPORT.md`. |
 | P06 pilot | Complete; review required | Seed 0 reached 249,856 cumulative actions with 2,340 continuation updates, 2,820 continuation episodes, zero invalid requests, finite diagnostics/parameters, exact reward identities, fresh-process selected-checkpoint reproduction, and verified distance-4+ success/failure replays. Focused report/budget tests: 8 passed; full RL-enabled suite: 247 passed; Ruff lint/format and diff checks passed. | Selected/latest step 249,856: placement 26/96 deterministic and 118/192 stochastic; canonical 1/1 and 45/50, exactly passing retention. Validation improved at every checkpoint but distance-4+ deterministic is 1/32. Ledger: 249,856 actions and 878.1 s used; final bank sealed. Report schema v4 adds per-mode tag summaries without changing experiment behavior; v3 remains readable. Recommend frozen continuation to 990,208 actions for seeds 0–2. See `STEP1_P06_PILOT_REPORT.md`. |
 | P06 confirmation | Complete; review required | Seeds 0–2 each reached 990,208 cumulative actions with zero invalid requests or time stops. Frozen selected checkpoints passed fresh-process distance-4+ replay verification; finite diagnostics/parameters and reward identities were audited. Held-out final: seed 0 191/192 deterministic and 955/960 stochastic placement; seed 1 187/192 and 956/960; seed 2 187/192 and 958/960. Canonical: 1/1 deterministic for all and 200/200, 198/200, 198/200 stochastic. Full RL suite: 247 passed; Ruff lint/format and diff checks passed. | All 3/3 seeds pass every proposed milestone threshold, including each distance stratum, and sharply improve over their corresponding untrained networks. Checkpoints were hashed before the final banks opened; final results did not guide tuning. Ledger: 2,970,624/3,000,000 actions and 6,776.58/10,800 s used, with no incomplete run. See `STEP1_P06_RESULTS_REPORT.md`. |
+| P07 | Complete | Verified representative success and failure replays in fresh processes; rendered and visually inspected opening, coordination, capture, and timeout frames. Full RL-enabled suite: 247 passed; Ruff lint/format and diff checks passed. | Added the final Step 1 results/handoff with per-policy held-out performance, original-opening retention, artifact hashes/locations, reproducible commands, honest failure analysis, limitations, and the next recommendation. Step 2 was not started. See `STEP1_PLACEMENT_RESULTS_AND_HANDOFF.md`. |
 
 Current blockers: None. The accepted suite's direction and edge-start coverage
 is nonuniform; evaluation reports its tags rather than implying a uniform
-geometry distribution. The final banks are now consumed and must not become
-tuning sets. P07 remains unimplemented by user-directed Step 1 sequencing.
+geometry distribution. The final banks are consumed and must not become tuning
+sets.
 
-Next work: Review `STEP1_P06_RESULTS_REPORT.md`. P07 is the polished results and
-handoff ticket. Do not begin Step 2 as part of P07.
+Next work: Review `STEP1_PLACEMENT_RESULTS_AND_HANDOFF.md` and its representative
+frames. Per the roadmap, benchmark the separately planned scheduling work before
+planning Step 2 terrain variation. Step 2 has not started.

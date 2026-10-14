@@ -3,8 +3,10 @@
 A small Civilization-inspired tactical combat simulator for studying reinforcement learning.
 
 The deterministic siege engine, first 6×6 benchmark, visualization, replay,
-RL environment/baselines, and training harness are implemented. The full
-learning experiment is the next milestone.
+RL environment/baselines, and training harness are implemented. Three
+independently trained policies now capture across held-out open-map placements
+while retaining the original opening; see the
+[Step 1 results and handoff](STEP1_PLACEMENT_RESULTS_AND_HANDOFF.md).
 See the [implementation plan](IMPLEMENTATION_PLAN.md), [ordered tickets](IMPLEMENTATION_TICKETS.md), [progress log](IMPLEMENTATION_PROGRESS.md), and [engine readiness audit](ENGINE_READINESS.md).
 
 Set up the locked environment with `uv sync --locked`. Run tests with `uv run --locked pytest`, lint with `uv run --locked ruff check .`, and check formatting with `uv run --locked ruff format --check .`.
@@ -17,7 +19,7 @@ The approved [RL plan](RL_IMPLEMENTATION_PLAN.md) defines this phase.
 The [R06 pilot report](R06_PILOT_REPORT.md) records the original 249,856-action
 run. The [reward experiment plan](RL_REWARD_EXPERIMENT_PLAN.md) specifies the
 new reward and the comparison against that pilot. The reward and comparison
-tools are implemented; the matched 250,000-action pilots are pending.
+tools and the subsequent varied-placement experiment are complete.
 
 Run the reference win through Gymnasium with
 `uv run --locked --group rl python -m rl.evaluate --baseline scripted`.
