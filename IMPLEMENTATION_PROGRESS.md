@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: RL R06 — bounded learning experiment (steps 1–2 complete; confirmation not started).
+Current milestone: RL R06 — bounded learning experiment complete; R07 awaits review.
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -70,11 +70,24 @@ See `R06_REWARD_SEED0_COMPARISON.md` and the ignored artifacts under
 used. No engine, reward, observation, or trainer code was changed in these
 experiment stages.
 
-Current blockers: None for the completed seed-0 experiment. The original main
-milestone (2/3 training seeds with high held-out capture rate) is not yet
-evaluated.
+R06 reward experiment Stage C (2026-10-13): Complete. Seeds 1 and 2 trained
+for both presets at 249,856 actions each, with identical initial weights
+within each seed and the same 12 validation steps. All eight new segments
+completed with zero invalid requests, finite diagnostics, and no budget stop;
+v2 reward identities held on every completed training episode. All six selected
+checkpoints (seeds 0–2, both presets) achieved deterministic turn-2 capture
+and 200/200 captures on the reserved final bank. The new reward met the 2/3
+seed target at 3/3, but legacy also met it at 3/3; no reward advantage was
+established. All final-bank seed ranges, reward diagnostics, and 12
+representative replays verified. Three-seed comparison has 12 exactly matched
+steps and no unmatched steps. Full RL-enabled suite: 227 passed; Ruff lint and
+format passed. Shared ledger: 1,750,016 actions and 3,061.53 s used;
+1,249,984 actions and 4,138.47 s remain. See `R06_REWARD_STAGE_C_REPORT.md`.
+No code or gameplay settings changed in Stage C.
 
-Next work: Review the matched pilot report at the Stage B boundary. Stage C
-would train seeds 1 and 2 for both presets with frozen settings and equal
-budgets, then use the reserved final bank on selected checkpoints. Do not run
-Stage C as part of Stages A–B.
+Current blockers: None. The fixed-map benchmark cannot establish
+generalization or a causal reward advantage; those would require separately
+scoped experiments.
+
+Next work: Review the Stage C report. R07 is the trained-policy demonstration
+and teaching walkthrough. Do not begin R07 as part of Stage C.
