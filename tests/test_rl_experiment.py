@@ -67,6 +67,30 @@ def test_budget_reserves_rounded_rollouts_and_charges_actual_runs(tmp_path) -> N
         budget.charge_evaluation(budget.root / "eval", elapsed_seconds=0.5)
 
 
+def test_budget_revision_preserves_charges_and_records_reason(tmp_path) -> None:
+    budget = ExperimentBudget(tmp_path / "experiment", max_actions=96, max_seconds=10)
+    run = budget.root / "smoke"
+    budget.claim(run, seed=0, stage="smoke", requested_actions=32, rollout_size=32)
+    with pytest.raises(RuntimeError, match="active"):
+        budget.revise_limits(max_actions=128, max_seconds=12, reason="review")
+    budget.finish(run, actual_actions=32, elapsed_seconds=2, status="complete")
+    with pytest.raises(ValueError, match="cannot reduce"):
+        budget.revise_limits(max_actions=95, max_seconds=12, reason="bad")
+    revised = budget.revise_limits(
+        max_actions=96, max_seconds=15, reason="approved preflight revision"
+    )
+    assert revised["used_actions"] == 32
+    assert revised["used_seconds"] == 2
+    assert revised["remaining_seconds"] == 13
+    assert revised["limit_revisions"] == [
+        {
+            "from": {"max_actions": 96, "max_seconds": 10.0},
+            "to": {"max_actions": 96, "max_seconds": 15.0},
+            "reason": "approved preflight revision",
+        }
+    ]
+
+
 def test_training_continues_weights_and_selection_with_shared_budget(tmp_path) -> None:
     root = tmp_path / "experiment"
     parent, child = root / "parent", root / "child"

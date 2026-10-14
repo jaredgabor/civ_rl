@@ -446,6 +446,7 @@ def train(
     max_seconds: float | None = None,
     resume_from: str | Path | None = None,
     experiment_root: str | Path | None = None,
+    experiment_max_seconds: float = 7_200.0,
     stage: str = "standalone",
     environment: EnvironmentSpec = EnvironmentSpec(),
     suite_path: str | Path | None = None,
@@ -508,7 +509,7 @@ def train(
     )
     budget = None
     if experiment_root is not None:
-        budget = ExperimentBudget(experiment_root)
+        budget = ExperimentBudget(experiment_root, max_seconds=experiment_max_seconds)
         if checkpoint is not None and not checkpoint.is_relative_to(budget.root):
             raise ValueError("resume checkpoint must belong to this experiment")
         remaining_seconds = budget.claim(
@@ -719,6 +720,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-seconds", type=float)
     parser.add_argument("--resume-from", type=Path)
     parser.add_argument("--experiment-root", type=Path)
+    parser.add_argument("--experiment-max-seconds", type=float, default=7_200.0)
     parser.add_argument(
         "--suite", type=Path, help="accepted Step 1 suite; enables placement training"
     )
@@ -736,6 +738,7 @@ def main(argv: list[str] | None = None) -> int:
             max_seconds=args.max_seconds,
             resume_from=args.resume_from,
             experiment_root=args.experiment_root,
+            experiment_max_seconds=args.experiment_max_seconds,
             stage=args.stage,
             config=AgentConfig(reward_preset=args.reward_preset),
             environment=EnvironmentSpec.train_pool()

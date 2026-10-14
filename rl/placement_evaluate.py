@@ -543,12 +543,15 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="charge elapsed evaluation time to a separate Step 1 ledger",
     )
+    parser.add_argument("--experiment-max-seconds", type=float, default=7_200.0)
     args = parser.parse_args(argv)
     try:
         budget = (
             None
             if args.experiment_root is None
-            else ExperimentBudget(args.experiment_root)
+            else ExperimentBudget(
+                args.experiment_root, max_seconds=args.experiment_max_seconds
+            )
         )
         if budget is not None:
             budget._name(args.output)

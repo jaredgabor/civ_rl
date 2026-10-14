@@ -187,6 +187,52 @@ class ExperimentBudget:
             )
             self._save(data)
 
+    def revise_limits(
+        self, *, max_actions: int, max_seconds: float, reason: str
+    ) -> dict:
+        """Expand an idle ledger's approved limits without erasing its charges."""
+        if type(max_actions) is not int or max_actions <= 0:
+            raise ValueError("experiment action limit must be positive")
+        if (
+            type(max_seconds) not in (int, float)
+            or not math.isfinite(max_seconds)
+            or max_seconds <= 0
+        ):
+            raise ValueError("experiment time limit must be finite and positive")
+        if type(reason) is not str or not reason.strip():
+            raise ValueError("budget revision requires a nonempty reason")
+        with self._locked():
+            data = self._load()
+            if any(item["status"] == "running" for item in data["runs"]):
+                raise RuntimeError("cannot revise limits while a run is active")
+            if max_actions < data["max_actions"] or max_seconds < data["max_seconds"]:
+                raise ValueError("budget revisions cannot reduce approved limits")
+            if (max_actions, float(max_seconds)) == (
+                data["max_actions"],
+                data["max_seconds"],
+            ):
+                raise ValueError("budget revision must change at least one limit")
+            revisions = data.setdefault("limit_revisions", [])
+            revisions.append(
+                {
+                    "from": {
+                        "max_actions": data["max_actions"],
+                        "max_seconds": data["max_seconds"],
+                    },
+                    "to": {
+                        "max_actions": max_actions,
+                        "max_seconds": float(max_seconds),
+                    },
+                    "reason": reason.strip(),
+                }
+            )
+            data["max_actions"] = max_actions
+            data["max_seconds"] = float(max_seconds)
+            self._save(data)
+        self.max_actions = max_actions
+        self.max_seconds = float(max_seconds)
+        return self.summary()
+
     def summary(self) -> dict:
         with self._locked():
             data = self._load()
