@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: Step 1 varied placements — P01 proposed suite awaits review.
+Current milestone: Step 1 varied placements — accepted suite; P02 complete.
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -106,12 +106,13 @@ whitespace checked.
 
 | Placement ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
-| P01 | Complete; suite review pending | Focused placement/controller/suite tests: 9 passed; full RL-enabled suite: 236 passed; Ruff lint/format and diff checks passed. Fresh-process generation reproduced the 672-layout digest; saved suite loaded and all 672 witness sequences independently replayed through the engine. | Strict `open-siege-placements-v1` family; bounded 384/96/192 split generator, distance/direction/edge/city tags, warrior-swap-safe IDs, digest and corruption checks, separate controller witnesses. Proposed digest `7202ad769defe1cec856b88df3ae6d365f40082000351253521dbf0ecc71f098`. See `STEP1_P01_SUITE_REVIEW.md`. No environment/training changes. |
+| P01 | Complete; suite accepted | Focused placement/controller/suite tests: 9 passed; full RL-enabled suite: 236 passed; Ruff lint/format and diff checks passed. Fresh-process generation reproduced the 672-layout digest; saved suite loaded and all 672 witness sequences independently replayed through the engine. | Strict `open-siege-placements-v1` family; bounded 384/96/192 split generator, distance/direction/edge/city tags, warrior-swap-safe IDs, digest and corruption checks, separate controller witnesses. Accepted digest `7202ad769defe1cec856b88df3ae6d365f40082000351253521dbf0ecc71f098`. See `STEP1_P01_SUITE_REVIEW.md`. |
+| P02 | Complete | Focused placement environment tests: 3 passed; full RL-enabled suite: 239 passed; Ruff lint/format and diff checks passed. | Added versioned canonical/fixed/train-pool environment spec, accepted digest gate, 10% canonical training mixture, independent layout/engine child RNG streams, explicit fixed evaluation cases, unchanged 36-feature/115-action contract, layout metadata, fresh games, and pre-mutation option validation. Historical canonical env behavior remains. |
 
-Current blockers: P01's planned suite/feasibility review. The proposed
-direction and edge-start coverage is not uniform; accept or revise it before
-freezing the suite. The R07 ordering was superseded by the user's request to
-begin Step 1, but R07 itself was not implemented.
+Current blockers: None. The accepted suite's direction and edge-start
+coverage is nonuniform; evaluation must report its tags rather than imply a
+uniform geometry distribution. R07 remains unimplemented by user-directed
+Step 1 sequencing.
 
-Next work: After P01 suite approval, P02 environment and contract integration.
-Do not start P02 or train on the proposed suite before review.
+Next work: P03 placement evaluation and checkpoint selection. No substantial
+placement training before the P05 preflight review.

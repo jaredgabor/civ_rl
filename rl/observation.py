@@ -1,11 +1,11 @@
-"""36 normalized features for the fixed initial-siege v2 contract."""
+"""36 normalized features for canonical and open-siege placement scenarios."""
 
 import numpy as np
 
 from engine.rules import STANDARD_RULES
 from engine.scenarios import InitialSiegeScenario, ScenarioSpec
 from engine.state import StateSnapshot
-from engine.types import UnitKind
+from engine.types import Owner, UnitKind
 from rl.config import MAX_LEGAL_ACTIONS
 
 OBSERVATION_SIZE = 36
@@ -34,7 +34,14 @@ def encode_observation(snapshot: StateSnapshot, action_count: int) -> np.ndarray
     """Return a fresh array; flags distinguish zero HP from city capture."""
     if (
         tuple(unit.id for unit in snapshot.units) != (0, 1, 2)
+        or tuple((unit.owner, unit.kind) for unit in snapshot.units)
+        != (
+            (Owner.ATTACKER, UnitKind.WARRIOR),
+            (Owner.ATTACKER, UnitKind.WARRIOR),
+            (Owner.ATTACKER, UnitKind.SLINGER),
+        )
         or tuple(city.id for city in snapshot.cities) != (0,)
+        or snapshot.cities[0].owner != Owner.DEFENDER
         or snapshot.turn_limit != 20
     ):
         raise ValueError("snapshot does not have the v2 unit/city/time slots")
