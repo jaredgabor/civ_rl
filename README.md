@@ -7,6 +7,8 @@ RL environment/baselines, and training harness are implemented. Three
 independently trained policies now capture across held-out open-map placements
 while retaining the original opening; see the
 [Step 1 results and handoff](STEP1_PLACEMENT_RESULTS_AND_HANDOFF.md).
+The proposed next milestone is the streamlined, two-seed
+[Step 2 terrain-routing plan](STEP2_TERRAIN_IMPLEMENTATION_PLAN.md).
 See the [implementation plan](IMPLEMENTATION_PLAN.md), [ordered tickets](IMPLEMENTATION_TICKETS.md), [progress log](IMPLEMENTATION_PROGRESS.md), and [engine readiness audit](ENGINE_READINESS.md).
 
 Set up the locked environment with `uv sync --locked`. Run tests with `uv run --locked pytest`, lint with `uv run --locked ruff check .`, and check formatting with `uv run --locked ruff format --check .`.

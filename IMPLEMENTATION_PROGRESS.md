@@ -120,6 +120,21 @@ is nonuniform; evaluation reports its tags rather than implying a uniform
 geometry distribution. The final banks are consumed and must not become tuning
 sets.
 
-Next work: Review `STEP1_PLACEMENT_RESULTS_AND_HANDOFF.md` and its representative
-frames. Per the roadmap, benchmark the separately planned scheduling work before
-planning Step 2 terrain variation. Step 2 has not started.
+Follow-on planning (2026-10-14): The user chose to defer training-scheduling
+optimization and proceed directly to Step 2. Added
+`STEP2_TERRAIN_IMPLEMENTATION_PLAN.md`, a streamlined six-ticket proposal for
+hills, mountains, rivers, a 193-value map-aware observation, retained open-map
+training/evaluation, and a capped two-seed experiment. The engine rules remain
+unchanged; implementation progress is recorded below.
+
+| Terrain ticket | Status | Validation | Decision or note |
+| --- | --- | --- | --- |
+| TR01 | Complete; suite review required | Focused terrain tests: 7 passed; full RL-enabled suite: 254 passed; Ruff lint/format and diff checks passed. Full-suite fresh-process regeneration reproduced the 336-layout digest; all 336 witnesses independently replayed; eight training openings and four longest training capture frames visually inspected. | Strict `terrain-siege-v1` family; exact 192/48/96 profile×distance balance; every named mechanic measurably changes turn-aware approach cost; 304 unique base placements and 336 unique terrain patterns. Proposed digest `96e27dd1e4867ef2c1002da4207bac51395da80959ccb0f1044e003c6013a271`. See `STEP2_TR01_SUITE_REVIEW.md`. |
+
+Current blockers: None. The proposed suite's direction, city-location, and
+especially full-edge-start tags are nonuniform; final has no north-edge-start
+formation. These are diagnostics rather than acceptance strata and are called
+out in the review rather than hidden.
+
+Next work: Review and accept or revise `STEP2_TR01_SUITE_REVIEW.md`. Do not begin
+TR02 until the terrain suite digest and its geometry limitation are accepted.
