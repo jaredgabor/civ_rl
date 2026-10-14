@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: RL R06 — bounded learning experiment complete; R07 awaits review.
+Current milestone: Step 1 varied placements — P01 proposed suite awaits review.
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -91,3 +91,27 @@ scoped experiments.
 
 Next work: Review the Stage C report. R07 is the trained-policy demonstration
 and teaching walkthrough. Do not begin R07 as part of Stage C.
+
+Follow-on planning (2026-10-13): Added `NEXT_STEPS_ROADMAP.md` and
+`STEP1_PLACEMENT_IMPLEMENTATION_PLAN.md`. The Step 1 proposal defines ordered
+P01–P07 tickets for varied open-map starting positions, reproducible layout
+splits, environment sampling, placement evaluation, and bounded training.
+Existing position features and action IDs remain sufficient; scenario
+validation, reset behavior, and evaluation contracts need expansion. Budgets,
+suite sizes, and acceptance thresholds are proposed for review. This planning
+work changed no engine/RL code and ran no training; the R07 boundary remains.
+Validation: checked against current scenario, observation, action, environment,
+reward, evaluation, checkpoint, and training code; local document links and
+whitespace checked.
+
+| Placement ticket | Status | Validation | Decision or note |
+| --- | --- | --- | --- |
+| P01 | Complete; suite review pending | Focused placement/controller/suite tests: 9 passed; full RL-enabled suite: 236 passed; Ruff lint/format and diff checks passed. Fresh-process generation reproduced the 672-layout digest; saved suite loaded and all 672 witness sequences independently replayed through the engine. | Strict `open-siege-placements-v1` family; bounded 384/96/192 split generator, distance/direction/edge/city tags, warrior-swap-safe IDs, digest and corruption checks, separate controller witnesses. Proposed digest `7202ad769defe1cec856b88df3ae6d365f40082000351253521dbf0ecc71f098`. See `STEP1_P01_SUITE_REVIEW.md`. No environment/training changes. |
+
+Current blockers: P01's planned suite/feasibility review. The proposed
+direction and edge-start coverage is not uniform; accept or revise it before
+freezing the suite. The R07 ordering was superseded by the user's request to
+begin Step 1, but R07 itself was not implemented.
+
+Next work: After P01 suite approval, P02 environment and contract integration.
+Do not start P02 or train on the proposed suite before review.
