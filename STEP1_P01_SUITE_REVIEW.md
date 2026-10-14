@@ -1,8 +1,8 @@
 # Step 1 P01 review: proposed open-siege placement suite
 
-Status: P01 implemented and validated, **suite proposed but not frozen**.
-Review this coverage and feasibility audit before P02. No Step 1 policy
-training, final-bank evaluation, engine-rule change, or P02–P07 work has begun.
+Status: P01 implemented and validated; the user accepted the suite digest
+below before P02. This document preserves the original coverage and feasibility
+audit. Later P02–P05 work is reported in `STEP1_P05_PREFLIGHT_REPORT.md`.
 The user's request to begin Step 1 supersedes the roadmap's earlier R07 order;
 the placement plan's P01 review gate remains in force.
 
@@ -86,9 +86,6 @@ non-overwritable):
 uv run --locked --group rl python -m rl.placement_suite --seed 20261013 --output outputs/rl/<new-proposal-directory>
 ```
 
-The review decision is whether to accept this digest and its deliberately
-distance-balanced but uneven directional/edge coverage for P02, or revise
-coverage quotas/generator seed first. P02 would then add environment sampling
-and contracts against the accepted suite. Do not use the reserved placement
-final split for model selection or begin substantial training before the
-later P05/P06 review gates.
+The user accepted this digest and its deliberately distance-balanced but uneven
+directional/edge coverage. The reserved placement final split remains sealed
+through the P05 preflight; substantial P06 training awaits its budget review.

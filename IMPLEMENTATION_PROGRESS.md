@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: Step 1 varied placements — accepted suite; P04 complete.
+Current milestone: Step 1 varied placements — P02–P05 complete; P05 review gate.
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -110,11 +110,14 @@ whitespace checked.
 | P02 | Complete | Focused placement environment tests: 3 passed; full RL-enabled suite: 239 passed; Ruff lint/format and diff checks passed. | Added versioned canonical/fixed/train-pool environment spec, accepted digest gate, 10% canonical training mixture, independent layout/engine child RNG streams, explicit fixed evaluation cases, unchanged 36-feature/115-action contract, layout metadata, fresh games, and pre-mutation option validation. Historical canonical env behavior remains. |
 | P03 | Complete | Focused placement evaluation tests: 5 passed; full RL-enabled suite: 244 passed; Ruff lint/format and diff checks passed. | Named validation/final case banks distinguish layout, engine, and action-sampling seeds. Placement/canonical reports include deterministic and stochastic outcomes, geometry tags, cluster-by-layout intervals, failure diagnostics, and standalone representative replays/sidecars. Lexicographic canonical-retention checkpoint score and baseline/model CLI added; historical v1/v2 reporting remains separate/readable. |
 | P04 | Complete | Focused placement training tests: 2 passed; canonical training/evaluation regression: 15 passed; full RL-enabled suite: 246 passed; Ruff lint/format and diff checks passed. | Training CLI accepts the frozen suite, uses independent train-pool workers, evaluates both Step 1 validation banks, selects checkpoints with canonical retention, and records ending layout metadata through vector auto-reset. Manifest v2 persists environment spec, suite path/digest, and case digests; resume rejects mismatches. Historical v1 manifests map to canonical checkpoint loading. Bounded smoke updated finite PPO parameters and made zero illegal requests. Standalone evaluation CLI can charge a separate budget ledger. |
+| P05 | Complete; review required | Full RL-enabled suite: 246 passed; Ruff lint/format and diff checks passed. Full validation baseline runs, 10,240-action real-suite smoke, fresh-process checkpoint reload, representative replay verification, and 89-row mask/reward audit passed. | Reference: 96/96 deterministic and 192/192 sampled placement captures. Random/untrained: 0 placement captures. Frozen 36-feature checkpoint: 2/96 deterministic and 50/192 sampled transfer captures, retaining 50/50 canonical. Smoke: 100 updates, zero illegal requests, 1/96 deterministic and 13/192 sampled placement captures; canonical gate failed. Separate Step 1 ledger used 10,240 actions and 285.0 s. Measured validation ~53 s/checkpoint makes 7,200 s cap too tight; recommend 10,800 s while retaining 3M-action cap and all case banks. See `STEP1_P05_PREFLIGHT_REPORT.md`. No final bank or P06 training used. |
 
-Current blockers: None. The accepted suite's direction and edge-start
-coverage is nonuniform; evaluation must report its tags rather than imply a
-uniform geometry distribution. R07 remains unimplemented by user-directed
-Step 1 sequencing.
+Current blockers: The P05 budget review needs a decision before P06. The
+accepted suite's direction and edge-start coverage is nonuniform; evaluation
+reports its tags rather than implying a uniform geometry distribution. R07
+remains unimplemented by user-directed Step 1 sequencing.
 
-Next work: P05 preflight baselines, fresh-process reload, cost audit, and budget review. No substantial
-placement training before the P05 preflight review.
+Next work: Review `STEP1_P05_PREFLIGHT_REPORT.md` and choose the Step 1 wall-time
+cap/protocol. If approved, migrate the separate ledger without dropping its
+preflight charges, then begin P06 only on a later explicit request. Do not
+start substantial placement training or unseal the final bank now.
