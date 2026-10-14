@@ -1,0 +1,573 @@
+"""Explicit Step 1 case banks, placement evaluation, and checkpoint ranking."""
+
+import argparse
+import hashlib
+import json
+import math
+import platform
+import subprocess
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass
+from importlib.metadata import version
+from pathlib import Path
+from statistics import fmean
+from time import perf_counter
+
+import numpy as np
+
+from engine.traces import INITIAL_VICTORY_TRACE
+from engine.types import Outcome
+from replay.record import ReplayRecord, record_game
+from rl.actions import encode_action, normalize_action_id
+from rl.baselines import (
+    ModelPolicy,
+    Policy,
+    RandomLegalPolicy,
+    UntrainedPolicy,
+    cpu_threads,
+    preserve_random_state,
+    seed_sampling,
+)
+from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, contract_versions, validate_seed
+from rl.env import CivSiegeEnv
+from rl.environment_spec import EnvironmentSpec, PlacementSuite
+from rl.evaluate import action_kind, wilson_interval
+from rl.placement_controller import verify_placement_win
+from rl.rewards import reward_parameters
+
+CASE_BANK_VERSION = 1
+REPORT_VERSION = 3
+SIDECAR_VERSION = 3
+BANKS = {
+    "placement_validation": ("validation", 2, 100_000),
+    "placement_final": ("final", 5, 200_000),
+    "canonical_validation": ("canonical", 50, 300_000),
+    "canonical_final": ("canonical", 200, 400_000),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationCase:
+    case_id: str
+    bank: str
+    layout_id: str
+    split: str
+    engine_seed: int
+    sampling_seed: int
+    deterministic: bool
+
+    def __post_init__(self) -> None:
+        if self.bank not in BANKS or self.split != BANKS[self.bank][0]:
+            raise ValueError("case bank/split mismatch")
+        if not self.case_id or type(self.layout_id) is not str:
+            raise ValueError("case needs stable identities")
+        validate_seed(self.engine_seed)
+        validate_seed(self.sampling_seed)
+        if type(self.deterministic) is not bool:
+            raise ValueError("deterministic flag must be boolean")
+
+
+def build_cases(suite: PlacementSuite, bank: str) -> tuple[EvaluationCase, ...]:
+    """Build a fixed, ordered bank; deterministic once and sampled N/layout."""
+    if bank not in BANKS:
+        raise ValueError("unknown Step 1 bank")
+    split, samples, seed_base = BANKS[bank]
+    layouts = (
+        ("canonical",)
+        if split == "canonical"
+        else tuple(row.layout_id for row in suite.for_split(split))
+    )
+    result = []
+    for index, layout_id in enumerate(layouts):
+        engine_seed = seed_base + index
+        for sample in range(-1, samples):
+            deterministic = sample == -1
+            label = "det" if deterministic else f"sample-{sample:03d}"
+            result.append(
+                EvaluationCase(
+                    f"step1-{bank}-{index:03d}-{label}",
+                    bank,
+                    layout_id,
+                    split,
+                    engine_seed,
+                    seed_base + 10_000 + index * (samples + 1) + sample + 1,
+                    deterministic,
+                )
+            )
+    return tuple(result)
+
+
+def cases_digest(cases: tuple[EvaluationCase, ...]) -> str:
+    payload = [asdict(case) for case in cases]
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+class ReferenceControllerPolicy:
+    """Per-case engine-verified witness; never used for policy training."""
+
+    label = "reference-controller"
+
+    def __init__(self) -> None:
+        self._actions: tuple[int, ...] = ()
+
+    def prepare(self, env: CivSiegeEnv) -> None:
+        if env._layout is None:
+            actions = INITIAL_VICTORY_TRACE.actions
+        else:
+            actions = verify_placement_win(env.game.scenario).actions
+        self._actions = tuple(encode_action(action) for action in actions)
+
+    def choose(self, observation, mask, *, step, deterministic, rng) -> int:
+        if step >= len(self._actions):
+            raise RuntimeError("reference witness ended before capture")
+        return self._actions[step]
+
+
+def _mean(rows: list[dict], key: str) -> float | None:
+    return None if not rows else float(fmean(row[key] for row in rows))
+
+
+def _cluster_interval(
+    rows: list[dict], *, replicates: int = 1000
+) -> list[float] | None:
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row["layout_id"]].append(
+            float(row["outcome"] == Outcome.CITY_CAPTURED.value)
+        )
+    if len(grouped) < 2:
+        return None
+    means = np.asarray([fmean(group) for group in grouped.values()])
+    rng = np.random.default_rng(20261013)
+    indices = rng.integers(0, len(means), size=(replicates, len(means)))
+    values = means[indices].mean(axis=1)
+    return [float(x) for x in np.quantile(values, [0.025, 0.975])]
+
+
+def _group_summary(rows: list[dict], *, canonical: bool = False) -> dict:
+    wins = [row for row in rows if row["outcome"] == Outcome.CITY_CAPTURED.value]
+    timeouts = [row for row in rows if row["outcome"] == Outcome.TURN_LIMIT.value]
+    count = len(rows)
+    return {
+        "episodes": count,
+        "layouts": len({row["layout_id"] for row in rows}),
+        "captures": len(wins),
+        "capture_rate": len(wins) / count if count else None,
+        "capture_rate_interval95": list(wilson_interval(len(wins), count))
+        if canonical and count > 1
+        else _cluster_interval(rows)
+        if count
+        else None,
+        "mean_capture_turn": _mean(wins, "turn"),
+        "mean_capture_actions": _mean(wins, "action_count"),
+        "mean_actions": _mean(rows, "action_count"),
+        "mean_timeout_city_hp": _mean(timeouts, "city_hp"),
+        "deaths": sum(3 - row["alive_attackers"] for row in rows),
+        "zero_hp_uncaptured": sum(row["zero_hp_uncaptured"] for row in rows),
+        "reached_zero_hp_uncaptured": sum(
+            row["reached_zero_hp_uncaptured"] for row in rows
+        ),
+        "outcomes": dict(Counter(row["outcome"] for row in rows)),
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementReport:
+    policy: str
+    bank: str
+    config: AgentConfig
+    suite_digest: str | None
+    case_digest: str
+    episodes: tuple[dict, ...]
+    elapsed_seconds: float
+    replays: dict[str, ReplayRecord]
+    sidecars: dict[str, dict]
+
+    @property
+    def summary(self) -> dict:
+        rows = list(self.episodes)
+        dimensions = {
+            "distance_stratum": ("2", "3", "4+"),
+            "direction_sector": tuple(range(6)),
+            "city_location": ("interior", "edge", "corner"),
+        }
+        tags = {
+            name: {
+                str(value): _group_summary([row for row in rows if row[name] == value])
+                for value in values
+            }
+            for name, values in dimensions.items()
+        }
+        if self.bank.startswith("placement"):
+            tags["edge_start"] = {
+                edge: _group_summary(
+                    [row for row in rows if edge in row["edge_starts"]]
+                )
+                for edge in ("north", "south", "west", "east")
+            }
+        return {
+            "policy": self.policy,
+            "bank": self.bank,
+            "episodes": len(rows),
+            "deterministic": _group_summary(
+                [r for r in rows if r["deterministic"]],
+                canonical=self.bank.startswith("canonical"),
+            ),
+            "stochastic": _group_summary(
+                [r for r in rows if not r["deterministic"]],
+                canonical=self.bank.startswith("canonical"),
+            ),
+            "by_tag": tags if self.bank.startswith("placement") else {},
+            "invalid_actions": 0,
+            "elapsed_seconds": self.elapsed_seconds,
+        }
+
+    def to_dict(self) -> dict:
+        return {
+            "evaluation_version": REPORT_VERSION,
+            "case_bank_version": CASE_BANK_VERSION,
+            "environment_spec_version": EnvironmentSpec().version,
+            "contract_versions": contract_versions(),
+            "suite_digest": self.suite_digest,
+            "case_digest": self.case_digest,
+            "config": self.config.to_dict(),
+            "reward_parameters": reward_parameters(self.config),
+            "summary": self.summary,
+            "episodes": list(self.episodes),
+            "representative_replays": {
+                key: value.digest for key, value in self.replays.items()
+            },
+        }
+
+
+def placement_selection_score(
+    placement: PlacementReport, canonical: PlacementReport
+) -> tuple:
+    """Lexicographic gate/placement wins/speed; retain earlier on exact tie."""
+    if (
+        placement.bank != "placement_validation"
+        or canonical.bank != "canonical_validation"
+    ):
+        raise ValueError("selection requires Step 1 validation banks")
+    if placement.policy != canonical.policy or placement.config != canonical.config:
+        raise ValueError("selection reports must use the same policy and config")
+    if not placement.episodes or not canonical.episodes:
+        raise ValueError("selection requires nonempty reports")
+    p, c = placement.summary, canonical.summary
+    gate = (
+        c["deterministic"]["capture_rate"] == 1
+        and c["stochastic"]["capture_rate"] >= 0.9
+    )
+    turns = p["stochastic"]["mean_capture_turn"]
+    actions = p["stochastic"]["mean_capture_actions"]
+    return (
+        int(gate),
+        p["deterministic"]["capture_rate"],
+        p["stochastic"]["capture_rate"],
+        -math.inf if turns is None else -turns,
+        -math.inf if actions is None else -actions,
+    )
+
+
+def evaluate_cases(
+    policy: Policy,
+    suite: PlacementSuite,
+    cases: tuple[EvaluationCase, ...],
+    *,
+    config: AgentConfig = AgentConfig(),
+) -> PlacementReport:
+    """Evaluate explicit cases with private envs and no caller RNG side effects."""
+    if not cases or len({case.case_id for case in cases}) != len(cases):
+        raise ValueError("cases must be nonempty with unique IDs")
+    bank = cases[0].bank
+    if any(case.bank != bank for case in cases):
+        raise ValueError("evaluation cannot mix case banks")
+    if isinstance(policy, (UntrainedPolicy, ModelPolicy)) and policy.config != config:
+        raise ValueError("policy and evaluation config must match")
+    if isinstance(policy, RandomLegalPolicy) and any(c.deterministic for c in cases):
+        raise ValueError("random baseline has no deterministic policy")
+    split = BANKS[bank][0]
+    environment = (
+        EnvironmentSpec() if split == "canonical" else EnvironmentSpec.fixed(split)
+    )
+    env = CivSiegeEnv(
+        config=config,
+        environment=environment,
+        suite=None if split == "canonical" else suite,
+    )
+    episodes, replays, sidecars = [], {}, {}
+    started = perf_counter()
+    try:
+        with preserve_random_state(), cpu_threads(config.torch_threads):
+            for case in cases:
+                seed_sampling(case.sampling_seed)
+                rng = np.random.default_rng(case.sampling_seed)
+                options = (
+                    None
+                    if split == "canonical"
+                    else {"layout_id": case.layout_id, "engine_seed": case.engine_seed}
+                )
+                observation, opening_info = env.reset(
+                    seed=case.engine_seed, options=options
+                )
+                if opening_info["layout_id"] != case.layout_id:
+                    raise RuntimeError("case selected a different layout")
+                if isinstance(policy, ReferenceControllerPolicy):
+                    policy.prepare(env)
+                rewards = []
+                action_counts = {
+                    kind: 0 for kind in ("move", "melee", "ranged", "end_turn")
+                }
+                reached_zero = False
+                for step in range(MAX_LEGAL_ACTIONS):
+                    mask = env.action_masks()
+                    action_id = normalize_action_id(
+                        policy.choose(
+                            observation.copy(),
+                            mask.copy(),
+                            step=step,
+                            deterministic=case.deterministic,
+                            rng=rng,
+                        )
+                    )
+                    if not mask[action_id]:
+                        raise RuntimeError(
+                            f"{policy.label} requested masked action {action_id} in {case.case_id}"
+                        )
+                    observation, reward, terminated, truncated, info = env.step(
+                        action_id
+                    )
+                    if truncated or info["invalid_action"]:
+                        raise RuntimeError("invalid or truncated evaluation step")
+                    reached_zero |= bool(info["city_active"] and info["city_hp"] == 0)
+                    rewards.append(
+                        (reward, info["task_reward"], info["shaping_reward"])
+                    )
+                    action_counts[action_kind(action_id)] += 1
+                    if terminated:
+                        break
+                else:
+                    raise RuntimeError(f"case {case.case_id} exceeded action bound")
+                snapshot = env.game.snapshot()
+                layout = env._layout
+                sequence = tuple(encode_action(action) for action in env.game.actions)
+                episode = {
+                    **asdict(case),
+                    "suite_digest": suite.digest if split != "canonical" else None,
+                    "distance_stratum": None
+                    if layout is None
+                    else layout.distance_stratum,
+                    "direction_sector": None
+                    if layout is None
+                    else layout.direction_sector,
+                    "city_location": None if layout is None else layout.city_location,
+                    "edge_starts": () if layout is None else layout.edge_starts,
+                    "outcome": snapshot.outcome.value,
+                    "turn": snapshot.turn,
+                    "action_count": len(sequence),
+                    "alive_attackers": sum(unit.alive for unit in snapshot.units),
+                    "city_hp": snapshot.cities[0].hp,
+                    "zero_hp_uncaptured": bool(
+                        snapshot.cities[0].active and snapshot.cities[0].hp == 0
+                    ),
+                    "reached_zero_hp_uncaptured": reached_zero,
+                    "task_return": sum(row[1] for row in rewards),
+                    "shaping_return": sum(row[2] for row in rewards),
+                    "total_return": sum(row[0] for row in rewards),
+                    "discounted_task_return": sum(
+                        config.gamma**i * row[1] for i, row in enumerate(rewards)
+                    ),
+                    "discounted_shaping_return": sum(
+                        config.gamma**i * row[2] for i, row in enumerate(rewards)
+                    ),
+                    "outcome_score": info["outcome_score"],
+                    "action_counts": action_counts,
+                    "action_sequence_sha256": hashlib.sha256(
+                        json.dumps(sequence).encode()
+                    ).hexdigest(),
+                }
+                episodes.append(episode)
+                outcome_key = (
+                    "success"
+                    if snapshot.outcome == Outcome.CITY_CAPTURED
+                    else "failure"
+                )
+                key = f"{'det' if case.deterministic else 'sample'}-{layout.distance_stratum if layout else 'canonical'}-{outcome_key}"
+                if key not in replays:
+                    record = record_game(env.game)
+                    replays[key] = record
+                    sidecars[key] = {
+                        "sidecar_version": SIDECAR_VERSION,
+                        "case": asdict(case),
+                        "suite_digest": episode["suite_digest"],
+                        "environment_spec": environment.to_dict(),
+                        "replay_digest": record.digest,
+                        "contract_versions": contract_versions(),
+                        "reward_parameters": reward_parameters(config),
+                        "policy": policy.label,
+                        "action_ids": list(sequence),
+                        "steps": [
+                            {
+                                "engine_action_index": index,
+                                "action_id": action_id,
+                                "reward": row[0],
+                                "task_reward": row[1],
+                                "shaping_reward": row[2],
+                            }
+                            for index, (action_id, row) in enumerate(
+                                zip(sequence, rewards)
+                            )
+                        ],
+                        "episode": episode,
+                    }
+    finally:
+        env.close()
+    return PlacementReport(
+        policy.label,
+        bank,
+        config,
+        suite.digest if split != "canonical" else None,
+        cases_digest(cases),
+        tuple(episodes),
+        perf_counter() - started,
+        replays,
+        sidecars,
+    )
+
+
+def save_placement_report(report: PlacementReport, directory: str | Path) -> Path:
+    """Save a versioned report and standalone engine-verifiable replays."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=False)
+    (directory / "cases.json").write_text(
+        json.dumps(
+            [
+                {key: row[key] for key in EvaluationCase.__dataclass_fields__}
+                for row in report.episodes
+            ],
+            indent=2,
+        )
+        + "\n"
+    )
+    root = Path(__file__).resolve().parents[1]
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    data = report.to_dict()
+    data["provenance"] = {
+        "git_commit": commit.stdout.strip() if commit.returncode == 0 else None,
+        "uv_lock_sha256": hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest(),
+        "python": platform.python_version(),
+        "packages": {
+            name: version(name)
+            for name in (
+                "numpy",
+                "gymnasium",
+                "stable-baselines3",
+                "sb3-contrib",
+                "torch",
+            )
+        },
+    }
+    (directory / "report.json").write_text(
+        json.dumps(data, indent=2, allow_nan=False) + "\n"
+    )
+    for key, replay in report.replays.items():
+        replay.verify()
+        replay.save(directory / f"{key}.json")
+        (directory / f"{key}.rl.json").write_text(
+            json.dumps(report.sidecars[key], indent=2, allow_nan=False) + "\n"
+        )
+    return directory
+
+
+def compare_saved_reports(paths: tuple[str | Path, ...]) -> dict:
+    """Compare Step 1 policies on exactly identical explicit case sets."""
+    if not paths:
+        raise ValueError("comparison needs at least one report")
+    reports = [json.loads(Path(path).read_text()) for path in paths]
+    for report in reports:
+        if report.get("evaluation_version") != REPORT_VERSION:
+            raise ValueError(
+                "Step 1 comparison requires v3 placement reports; historical reports use rl.compare"
+            )
+        if report["summary"]["episodes"] != len(report["episodes"]):
+            raise ValueError("report episode count mismatch")
+    first = reports[0]
+    if any(
+        (report["case_digest"], report["suite_digest"], report["summary"]["bank"])
+        != (first["case_digest"], first["suite_digest"], first["summary"]["bank"])
+        for report in reports[1:]
+    ):
+        raise ValueError("comparison reports use different cases, banks, or suites")
+    return {
+        "comparison_version": 1,
+        "bank": first["summary"]["bank"],
+        "case_digest": first["case_digest"],
+        "suite_digest": first["suite_digest"],
+        "policies": [
+            {
+                "policy": report["summary"]["policy"],
+                "deterministic": report["summary"]["deterministic"],
+                "stochastic": report["summary"]["stochastic"],
+                "source": str(Path(path).resolve()),
+            }
+            for path, report in zip(paths, reports)
+        ],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Evaluate fixed Step 1 placement cases"
+    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--baseline", choices=("reference", "random", "untrained"))
+    source.add_argument("--model", type=Path)
+    parser.add_argument("--suite", type=Path, required=True)
+    parser.add_argument("--bank", choices=tuple(BANKS), required=True)
+    parser.add_argument(
+        "--mode", choices=("all", "deterministic", "stochastic"), default="all"
+    )
+    parser.add_argument("--model-seed", type=int, default=0)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        suite = PlacementSuite.load(args.suite)
+        cases = build_cases(suite, args.bank)
+        if args.mode != "all":
+            cases = tuple(
+                row
+                for row in cases
+                if row.deterministic == (args.mode == "deterministic")
+            )
+        if args.baseline == "reference":
+            policy = ReferenceControllerPolicy()
+        elif args.baseline == "random":
+            policy = RandomLegalPolicy()
+            cases = tuple(row for row in cases if not row.deterministic)
+        elif args.baseline == "untrained":
+            policy = UntrainedPolicy(seed=args.model_seed)
+        else:
+            policy = ModelPolicy.load(args.model)
+        config = (
+            policy.config
+            if isinstance(policy, (UntrainedPolicy, ModelPolicy))
+            else AgentConfig()
+        )
+        report = evaluate_cases(policy, suite, cases, config=config)
+        save_placement_report(report, args.output)
+        print(json.dumps(report.summary, indent=2, allow_nan=False))
+        return 0
+    except (ValueError, RuntimeError, OSError, KeyError) as error:
+        parser.exit(2, f"Step 1 evaluation error: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

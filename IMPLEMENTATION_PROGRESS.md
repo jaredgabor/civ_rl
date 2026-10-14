@@ -1,6 +1,6 @@
 # Civ-RL implementation progress
 
-Current milestone: Step 1 varied placements — accepted suite; P02 complete.
+Current milestone: Step 1 varied placements — accepted suite; P03 complete.
 
 | Ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
@@ -108,11 +108,12 @@ whitespace checked.
 | --- | --- | --- | --- |
 | P01 | Complete; suite accepted | Focused placement/controller/suite tests: 9 passed; full RL-enabled suite: 236 passed; Ruff lint/format and diff checks passed. Fresh-process generation reproduced the 672-layout digest; saved suite loaded and all 672 witness sequences independently replayed through the engine. | Strict `open-siege-placements-v1` family; bounded 384/96/192 split generator, distance/direction/edge/city tags, warrior-swap-safe IDs, digest and corruption checks, separate controller witnesses. Accepted digest `7202ad769defe1cec856b88df3ae6d365f40082000351253521dbf0ecc71f098`. See `STEP1_P01_SUITE_REVIEW.md`. |
 | P02 | Complete | Focused placement environment tests: 3 passed; full RL-enabled suite: 239 passed; Ruff lint/format and diff checks passed. | Added versioned canonical/fixed/train-pool environment spec, accepted digest gate, 10% canonical training mixture, independent layout/engine child RNG streams, explicit fixed evaluation cases, unchanged 36-feature/115-action contract, layout metadata, fresh games, and pre-mutation option validation. Historical canonical env behavior remains. |
+| P03 | Complete | Focused placement evaluation tests: 5 passed; full RL-enabled suite: 244 passed; Ruff lint/format and diff checks passed. | Named validation/final case banks distinguish layout, engine, and action-sampling seeds. Placement/canonical reports include deterministic and stochastic outcomes, geometry tags, cluster-by-layout intervals, failure diagnostics, and standalone representative replays/sidecars. Lexicographic canonical-retention checkpoint score and baseline/model CLI added; historical v1/v2 reporting remains separate/readable. |
 
 Current blockers: None. The accepted suite's direction and edge-start
 coverage is nonuniform; evaluation must report its tags rather than imply a
 uniform geometry distribution. R07 remains unimplemented by user-directed
 Step 1 sequencing.
 
-Next work: P03 placement evaluation and checkpoint selection. No substantial
+Next work: P04 placement training integration. No substantial
 placement training before the P05 preflight review.
