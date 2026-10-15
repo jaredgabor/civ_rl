@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from stable_baselines3.common.vec_env import DummyVecEnv
 
+from replay.codec import encode_action as encode_replay_action
 from replay.record import load_record
 from rl.actions import END_TURN_ID
 from rl.baselines import ModelPolicy
@@ -31,7 +32,9 @@ from rl.placement_evaluate import (
 )
 from rl.placement_suite import enumerate_candidates
 from rl.placements import make_placement
+from rl.terrain_controller import verify_terrain_win
 from rl.terrain_layouts import PROFILES, TerrainLayout
+from rl.terrain_preflight import audit_checkpoint, audit_contracts
 from rl.train import _resume_parent, train
 
 SMOKE = replace(AgentConfig(), n_envs=2, n_steps=8, batch_size=8, n_epochs=1)
@@ -218,6 +221,34 @@ def test_terrain_vec_autoreset_preserves_terminal_identity() -> None:
     vec.close()
 
 
+def test_preflight_contract_audit_replays_public_rl_boundary(
+    monkeypatch, tmp_path
+) -> None:
+    placement, terrain_suite = _sources()
+    monkeypatch.setattr(PlacementSuite, "load", lambda _: placement)
+    monkeypatch.setattr(TerrainSuite, "load", lambda *_: terrain_suite)
+    witnesses = {
+        "suite_digest": terrain_suite.digest,
+        "witnesses": [
+            {
+                "layout_id": layout.layout_id,
+                "actions": [
+                    encode_replay_action(action)
+                    for action in verify_terrain_win(layout.scenario()).actions
+                ],
+            }
+            for layout in terrain_suite.layouts
+        ],
+    }
+    path = tmp_path / "witnesses.json"
+    path.write_text(json.dumps(witnesses))
+    result = audit_contracts("placement", "terrain", path)
+    assert result["layouts_verified"] == len(terrain_suite.layouts)
+    assert result["invalid_state_checks"] == len(PROFILES)
+    assert result["maximum_discounted_task_error"] == pytest.approx(0, abs=1e-9)
+    assert result["maximum_discounted_shaping_error"] == pytest.approx(0, abs=1e-9)
+
+
 def test_terrain_training_manifest_reload_and_resume_identity(
     monkeypatch, tmp_path
 ) -> None:
@@ -281,6 +312,12 @@ def test_terrain_training_manifest_reload_and_resume_identity(
         ModelPolicy.load(run / "checkpoints" / "latest.zip").environment
         == EnvironmentSpec.terrain_train_pool()
     )
+    checkpoint_audit = audit_checkpoint(
+        run / "checkpoints" / "initial.zip",
+        run / "checkpoints" / "latest.zip",
+    )
+    assert checkpoint_audit["finite_parameters"]
+    assert checkpoint_audit["changed_parameter_tensors"] > 0
     with (run / "episodes.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     assert rows and all(row["scenario_family"] for row in rows)
