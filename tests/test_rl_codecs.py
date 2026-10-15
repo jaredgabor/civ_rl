@@ -18,7 +18,7 @@ from rl.actions import (
     decode_action,
     encode_action,
 )
-from rl.observation import encode_observation, validate_scenario
+from rl.observation import OBSERVATION_SIZE, encode_observation, validate_scenario
 
 
 def test_catalog_exhaustive_round_trip_and_specific_indices() -> None:
@@ -74,9 +74,10 @@ def assert_exact_mask(game: Game) -> None:
 def test_victory_trace_masks_and_observations_are_pure_and_complete() -> None:
     game = make_initial_siege()
     opening = encode_observation(game.snapshot(), 0)
-    assert opening.shape == (36,) and opening.dtype == np.float32
+    assert opening.shape == (OBSERVATION_SIZE,) and opening.dtype == np.float32
+    assert not opening[36:].any()
     np.testing.assert_allclose(opening[:10], [0.6, 0.2, 1, 1, 1, 0, 0, 1, 0, 0])
-    np.testing.assert_allclose(opening[30:], [0.6, 0.6, 1, 1, 0.05, 0])
+    np.testing.assert_allclose(opening[30:36], [0.6, 0.6, 1, 1, 0.05, 0])
     for action in INITIAL_VICTORY_TRACE.actions:
         assert_exact_mask(game)
         assert action_mask(game)[encode_action(action)]

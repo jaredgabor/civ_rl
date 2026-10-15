@@ -3,7 +3,8 @@
 import math
 from dataclasses import asdict, dataclass, fields
 
-OBSERVATION_VERSION = 2
+OBSERVATION_VERSION = 3
+LEGACY_OBSERVATION_VERSION = 2
 ACTION_VERSION = 1
 REWARD_VERSION = 2
 CONFIG_VERSION = 2
@@ -11,10 +12,14 @@ MAX_LEGAL_ACTIONS = 140
 REWARD_PRESETS = ("legacy", "turn-damage-v2")
 
 
-def contract_versions() -> dict[str, int]:
+def contract_versions(
+    *, observation_version: int = OBSERVATION_VERSION
+) -> dict[str, int]:
+    if observation_version not in (LEGACY_OBSERVATION_VERSION, OBSERVATION_VERSION):
+        raise ValueError("unsupported observation contract version")
     return {
         "config": CONFIG_VERSION,
-        "observation": OBSERVATION_VERSION,
+        "observation": observation_version,
         "action": ACTION_VERSION,
         "reward": REWARD_VERSION,
     }

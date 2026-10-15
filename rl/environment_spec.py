@@ -1,14 +1,23 @@
-"""Versioned source selection for Step 1 episodes, separate from PPO settings."""
+"""Versioned scenario-source selection, separate from PPO settings."""
 
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from rl.placement_suite import load_suite
-from rl.placements import FAMILY, SPLITS, Placement
+from rl.config import LEGACY_OBSERVATION_VERSION, OBSERVATION_VERSION
+from rl.placement_suite import load_suite as load_placement_suite
+from rl.placements import FAMILY as PLACEMENT_FAMILY
+from rl.placements import SPLITS, Placement
+from rl.terrain_layouts import FAMILY as TERRAIN_FAMILY
+from rl.terrain_layouts import PROFILES, TerrainLayout
+from rl.terrain_suite import load_suite as load_terrain_suite
 
-ENVIRONMENT_SPEC_VERSION = 1
+ENVIRONMENT_SPEC_VERSION = 2
+LEGACY_ENVIRONMENT_SPEC_VERSION = 1
 ACCEPTED_SUITE_DIGEST = (
     "7202ad769defe1cec856b88df3ae6d365f40082000351253521dbf0ecc71f098"
+)
+ACCEPTED_TERRAIN_SUITE_DIGEST = (
+    "96e27dd1e4867ef2c1002da4207bac51395da80959ccb0f1044e003c6013a271"
 )
 
 
@@ -20,25 +29,82 @@ class EnvironmentSpec:
     suite_digest: str | None = None
     split: str | None = None
     canonical_probability: float = 0.0
+    observation_version: int = OBSERVATION_VERSION
+    placement_suite_digest: str | None = None
+    placement_probability: float = 0.0
+    terrain_probability: float = 0.0
 
     def __post_init__(self) -> None:
-        if type(self.version) is not int or self.version != ENVIRONMENT_SPEC_VERSION:
+        if type(self.version) is not int or self.version not in (
+            LEGACY_ENVIRONMENT_SPEC_VERSION,
+            ENVIRONMENT_SPEC_VERSION,
+        ):
             raise ValueError("unsupported environment specification version")
+        if self.observation_version not in (
+            LEGACY_OBSERVATION_VERSION,
+            OBSERVATION_VERSION,
+        ):
+            raise ValueError("unsupported observation version")
+        if self.version == LEGACY_ENVIRONMENT_SPEC_VERSION:
+            if (
+                self.observation_version != LEGACY_OBSERVATION_VERSION
+                or self.placement_suite_digest is not None
+                or self.placement_probability != 0.0
+                or self.terrain_probability != 0.0
+            ):
+                raise ValueError("legacy environments require the v1/v2 contracts")
+            self._validate_open_mode()
+            return
+        if self.observation_version != OBSERVATION_VERSION:
+            raise ValueError("new environment specifications require observation v3")
+        if self.mode in ("canonical", "fixed", "train_pool"):
+            if self.placement_suite_digest is not None or any(
+                (self.placement_probability, self.terrain_probability)
+            ):
+                raise ValueError("open modes cannot also select terrain sources")
+            self._validate_open_mode()
+        elif self.mode in ("terrain_fixed", "terrain_train_pool"):
+            if (
+                self.family != TERRAIN_FAMILY
+                or self.suite_digest != ACCEPTED_TERRAIN_SUITE_DIGEST
+                or self.placement_suite_digest != ACCEPTED_SUITE_DIGEST
+            ):
+                raise ValueError("terrain mode requires both accepted suite digests")
+            if self.mode == "terrain_fixed":
+                if self.split not in SPLITS or any(
+                    (
+                        self.canonical_probability,
+                        self.placement_probability,
+                        self.terrain_probability,
+                    )
+                ):
+                    raise ValueError(
+                        "fixed terrain mode requires one split and no mixture"
+                    )
+            elif (
+                self.split != "train"
+                or self.canonical_probability != 0.05
+                or self.placement_probability != 0.20
+                or self.terrain_probability != 0.75
+            ):
+                raise ValueError("terrain pool requires the frozen 75/20/5 mixture")
+        else:
+            raise ValueError("unknown environment mode")
+
+    def _validate_open_mode(self) -> None:
         if self.mode == "canonical":
             if (
                 self.family,
                 self.suite_digest,
                 self.split,
                 self.canonical_probability,
-            ) != (
-                None,
-                None,
-                None,
-                0.0,
-            ):
-                raise ValueError("canonical mode cannot also select a placement suite")
+            ) != (None, None, None, 0.0):
+                raise ValueError("canonical mode cannot select a suite")
         elif self.mode in ("fixed", "train_pool"):
-            if self.family != FAMILY or self.suite_digest != ACCEPTED_SUITE_DIGEST:
+            if (
+                self.family != PLACEMENT_FAMILY
+                or self.suite_digest != ACCEPTED_SUITE_DIGEST
+            ):
                 raise ValueError(
                     "placement mode requires the accepted family and digest"
                 )
@@ -48,15 +114,17 @@ class EnvironmentSpec:
                         "fixed mode requires one suite split and no mixture"
                     )
             elif self.split != "train" or self.canonical_probability != 0.1:
-                raise ValueError("training pool requires train split and 10% canonical")
+                raise ValueError(
+                    "open training pool requires train split and 10% canonical"
+                )
         else:
-            raise ValueError("unknown environment mode")
+            raise ValueError("legacy environment supports only open modes")
 
     @classmethod
     def fixed(cls, split: str) -> "EnvironmentSpec":
         return cls(
             mode="fixed",
-            family=FAMILY,
+            family=PLACEMENT_FAMILY,
             suite_digest=ACCEPTED_SUITE_DIGEST,
             split=split,
         )
@@ -65,18 +133,69 @@ class EnvironmentSpec:
     def train_pool(cls) -> "EnvironmentSpec":
         return cls(
             mode="train_pool",
-            family=FAMILY,
+            family=PLACEMENT_FAMILY,
             suite_digest=ACCEPTED_SUITE_DIGEST,
             split="train",
             canonical_probability=0.1,
         )
 
+    @classmethod
+    def terrain_fixed(cls, split: str) -> "EnvironmentSpec":
+        return cls(
+            mode="terrain_fixed",
+            family=TERRAIN_FAMILY,
+            suite_digest=ACCEPTED_TERRAIN_SUITE_DIGEST,
+            placement_suite_digest=ACCEPTED_SUITE_DIGEST,
+            split=split,
+        )
+
+    @classmethod
+    def terrain_train_pool(cls) -> "EnvironmentSpec":
+        return cls(
+            mode="terrain_train_pool",
+            family=TERRAIN_FAMILY,
+            suite_digest=ACCEPTED_TERRAIN_SUITE_DIGEST,
+            placement_suite_digest=ACCEPTED_SUITE_DIGEST,
+            split="train",
+            canonical_probability=0.05,
+            placement_probability=0.20,
+            terrain_probability=0.75,
+        )
+
     def to_dict(self) -> dict:
-        return asdict(self)
+        result = asdict(self)
+        if self.version == LEGACY_ENVIRONMENT_SPEC_VERSION:
+            return {
+                key: result[key]
+                for key in (
+                    "version",
+                    "mode",
+                    "family",
+                    "suite_digest",
+                    "split",
+                    "canonical_probability",
+                )
+            }
+        return result
 
     @classmethod
     def from_dict(cls, value: object) -> "EnvironmentSpec":
-        if type(value) is not dict or set(value) != {item.name for item in fields(cls)}:
+        if type(value) is not dict:
+            raise ValueError("environment specification must be an object")
+        legacy_fields = {
+            "version",
+            "mode",
+            "family",
+            "suite_digest",
+            "split",
+            "canonical_probability",
+        }
+        if set(value) == legacy_fields and value.get("version") == 1:
+            return cls(
+                **value,
+                observation_version=LEGACY_OBSERVATION_VERSION,
+            )
+        if set(value) != {item.name for item in fields(cls)}:
             raise ValueError("environment specification has missing or unknown fields")
         return cls(**value)
 
@@ -90,7 +209,7 @@ class PlacementSuite:
     @classmethod
     def load(cls, path: str | Path) -> "PlacementSuite":
         path = Path(path).resolve()
-        payload, layouts = load_suite(path)
+        payload, layouts = load_placement_suite(path)
         if payload["digest"] != ACCEPTED_SUITE_DIGEST:
             raise ValueError("suite file is not the accepted Step 1 suite")
         return cls(path, payload["digest"], layouts)
@@ -101,9 +220,55 @@ class PlacementSuite:
         return tuple(row for row in self.layouts if row.split == split)
 
     def find(self, layout_id: str, split: str) -> Placement:
-        if type(layout_id) is not str:
-            raise ValueError("layout_id must be a string")
-        for row in self.layouts:
-            if row.layout_id == layout_id and row.split == split:
-                return row
-        raise ValueError("layout is absent from the selected suite split")
+        return _find(self.layouts, layout_id, split)
+
+
+@dataclass(frozen=True, slots=True)
+class TerrainSuite:
+    path: Path
+    placement_path: Path
+    digest: str
+    placement_digest: str
+    layouts: tuple[TerrainLayout, ...]
+
+    @classmethod
+    def load(cls, path: str | Path, placement_suite_path: str | Path) -> "TerrainSuite":
+        path = Path(path).resolve()
+        placement_path = Path(placement_suite_path).resolve()
+        payload, layouts, placement_payload, _ = load_terrain_suite(
+            path, placement_path
+        )
+        if (
+            payload["digest"] != ACCEPTED_TERRAIN_SUITE_DIGEST
+            or placement_payload["digest"] != ACCEPTED_SUITE_DIGEST
+        ):
+            raise ValueError("suite files are not the accepted Step 2/Step 1 pair")
+        return cls(
+            path,
+            placement_path,
+            payload["digest"],
+            placement_payload["digest"],
+            layouts,
+        )
+
+    def for_split(self, split: str) -> tuple[TerrainLayout, ...]:
+        if split not in SPLITS:
+            raise ValueError("unknown terrain split")
+        return tuple(row for row in self.layouts if row.split == split)
+
+    def for_profile(self, split: str, profile: str) -> tuple[TerrainLayout, ...]:
+        if profile not in PROFILES:
+            raise ValueError("unknown terrain profile")
+        return tuple(row for row in self.for_split(split) if row.profile == profile)
+
+    def find(self, layout_id: str, split: str) -> TerrainLayout:
+        return _find(self.layouts, layout_id, split)
+
+
+def _find(layouts, layout_id: str, split: str):
+    if type(layout_id) is not str:
+        raise ValueError("layout_id must be a string")
+    for row in layouts:
+        if row.layout_id == layout_id and row.split == split:
+            return row
+    raise ValueError("layout is absent from the selected suite split")

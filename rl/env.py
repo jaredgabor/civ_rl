@@ -1,4 +1,4 @@
-"""Gymnasium boundary for canonical and fixed-family placement siege."""
+"""Gymnasium boundary for canonical, open-placement, and terrain siege."""
 
 import gymnasium as gym
 import numpy as np
@@ -9,10 +9,11 @@ from engine.scenarios import InitialSiegeScenario, ScenarioSpec
 from engine.types import Outcome
 from rl.actions import ACTION_COUNT, action_mask, decode_action, normalize_action_id
 from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, contract_versions, validate_seed
-from rl.environment_spec import EnvironmentSpec, PlacementSuite
-from rl.observation import OBSERVATION_SIZE, encode_observation, validate_scenario
+from rl.environment_spec import EnvironmentSpec, PlacementSuite, TerrainSuite
+from rl.observation import encode_observation, observation_size, validate_scenario
 from rl.placements import Placement
 from rl.rewards import transition_reward
+from rl.terrain_layouts import PROFILES, TerrainLayout
 
 
 class CivSiegeEnv(gym.Env[np.ndarray, int]):
@@ -26,45 +27,73 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         scenario: ScenarioSpec | None = None,
         environment: EnvironmentSpec = EnvironmentSpec(),
         suite: PlacementSuite | None = None,
+        terrain_suite: TerrainSuite | None = None,
         config: AgentConfig = AgentConfig(),
         render_mode: str | None = None,
     ) -> None:
         super().__init__()
         if scenario is not None and environment.mode != "canonical":
-            raise ValueError("scenario and placement environment are ambiguous")
+            raise ValueError("scenario and suite environment are ambiguous")
         scenario = InitialSiegeScenario() if scenario is None else scenario
         validate_scenario(scenario)
-        if (environment.mode == "canonical") != (suite is None):
-            raise ValueError("placement modes require exactly one suite source")
-        if suite is not None and suite.digest != environment.suite_digest:
-            raise ValueError("suite digest differs from environment specification")
+        terrain_mode = environment.mode.startswith("terrain_")
+        open_mode = environment.mode in ("fixed", "train_pool")
+        if environment.mode == "canonical":
+            if suite is not None or terrain_suite is not None:
+                raise ValueError("canonical mode cannot receive suite sources")
+        elif open_mode:
+            if suite is None or terrain_suite is not None:
+                raise ValueError("placement mode requires exactly one placement suite")
+            if suite.digest != environment.suite_digest:
+                raise ValueError("suite digest differs from environment specification")
+        elif terrain_mode:
+            if suite is None or terrain_suite is None:
+                raise ValueError("terrain mode requires both accepted suite sources")
+            if (
+                terrain_suite.digest != environment.suite_digest
+                or terrain_suite.placement_digest != environment.placement_suite_digest
+                or suite.digest != environment.placement_suite_digest
+            ):
+                raise ValueError("terrain suite digests differ from the specification")
         if render_mode not in (None, "rgb_array"):
             raise ValueError("render_mode must be None or 'rgb_array'")
         self.config = config
         self.environment = environment
         self.suite = suite
+        self.terrain_suite = terrain_suite
         self.render_mode = render_mode
         self.game = Game(scenario)
         self.action_space = spaces.Discrete(ACTION_COUNT)
-        self.observation_space = spaces.Box(0.0, 1.0, (OBSERVATION_SIZE,), np.float32)
+        self.observation_space = spaces.Box(
+            0.0,
+            1.0,
+            (observation_size(environment.observation_version),),
+            np.float32,
+        )
         self._ready = False
         self._renderer = None
         self._last_action = None
         self._last_events = ()
-        self._layout: Placement | None = None
+        self._layout: Placement | TerrainLayout | None = None
+        self._source_rng: np.random.Generator | None = None
         self._layout_rng: np.random.Generator | None = None
         self._engine_rng: np.random.Generator | None = None
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         if seed is not None:
             validate_seed(seed)
-        if self.environment.mode == "fixed":
+        if self.environment.mode in ("fixed", "terrain_fixed"):
             if type(options) is not dict or not {"layout_id"} <= set(options) <= {
                 "layout_id",
                 "engine_seed",
             }:
-                raise ValueError("fixed placement reset requires layout_id")
-            layout = self.suite.find(options["layout_id"], self.environment.split)
+                raise ValueError("fixed reset requires layout_id")
+            source = (
+                self.terrain_suite
+                if self.environment.mode == "terrain_fixed"
+                else self.suite
+            )
+            layout = source.find(options["layout_id"], self.environment.split)
             if "engine_seed" in options:
                 validate_seed(options["engine_seed"])
         elif options:
@@ -81,7 +110,10 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
                 root_seed = (
                     seed if seed is not None else int(self.np_random.integers(0, 2**32))
                 )
-                layout_child, engine_child = np.random.SeedSequence(root_seed).spawn(2)
+                source_child, layout_child, engine_child = np.random.SeedSequence(
+                    root_seed
+                ).spawn(3)
+                self._source_rng = np.random.default_rng(source_child)
                 self._layout_rng = np.random.default_rng(layout_child)
                 self._engine_rng = np.random.default_rng(engine_child)
             if self.environment.mode == "train_pool":
@@ -90,9 +122,24 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
                 else:
                     pool = self.suite.for_split("train")
                     layout = pool[int(self._layout_rng.integers(len(pool)))]
+            elif self.environment.mode == "terrain_train_pool":
+                draw = self._source_rng.random()
+                if draw < self.environment.canonical_probability:
+                    layout = None
+                elif draw < (
+                    self.environment.canonical_probability
+                    + self.environment.placement_probability
+                ):
+                    pool = self.suite.for_split("train")
+                    layout = pool[int(self._layout_rng.integers(len(pool)))]
+                else:
+                    profile = PROFILES[int(self._layout_rng.integers(len(PROFILES)))]
+                    pool = self.terrain_suite.for_profile("train", profile)
+                    layout = pool[int(self._layout_rng.integers(len(pool)))]
             engine_seed = (
                 options["engine_seed"]
-                if self.environment.mode == "fixed" and "engine_seed" in options
+                if self.environment.mode in ("fixed", "terrain_fixed")
+                and "engine_seed" in options
                 else int(self._engine_rng.integers(0, 2**32))
             )
         self._layout = layout
@@ -101,7 +148,14 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         self._ready = True
         self._last_action, self._last_events = None, ()
         self._renderer = None
-        return encode_observation(self.game.snapshot(), 0), self._info()
+        return (
+            encode_observation(
+                self.game.snapshot(),
+                0,
+                version=self.environment.observation_version,
+            ),
+            self._info(),
+        )
 
     def _require_reset(self) -> None:
         if not self._ready:
@@ -119,20 +173,58 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
     ) -> dict:
         outcome = self.game.state.outcome
         snapshot = self.game.snapshot()
+        terrain_layout = (
+            self._layout if isinstance(self._layout, TerrainLayout) else None
+        )
+        placement_layout = self._layout if isinstance(self._layout, Placement) else None
+        family = (
+            "canonical"
+            if self._layout is None
+            else "terrain-siege-v1"
+            if terrain_layout is not None
+            else "open-siege-placement-v1"
+        )
         return {
             "engine_seed": self.game.seed,
             "environment_spec_version": self.environment.version,
             "layout_id": "canonical"
             if self._layout is None
             else self._layout.layout_id,
+            "scenario_family": family,
+            "terrain_layout_id": None
+            if terrain_layout is None
+            else terrain_layout.layout_id,
+            "base_placement_id": None
+            if self._layout is None
+            else terrain_layout.base_layout_id
+            if terrain_layout is not None
+            else placement_layout.layout_id,
             "suite_digest": self.environment.suite_digest,
+            "terrain_suite_digest": self.environment.suite_digest
+            if self.environment.mode.startswith("terrain_")
+            else None,
+            "placement_suite_digest": self.environment.placement_suite_digest
+            if self.environment.mode.startswith("terrain_")
+            else self.environment.suite_digest,
             "split": "canonical" if self._layout is None else self._layout.split,
             "distance_stratum": None
             if self._layout is None
             else self._layout.distance_stratum,
+            "terrain_profile": None
+            if terrain_layout is None
+            else terrain_layout.profile,
+            "hill_count": 0 if terrain_layout is None else terrain_layout.hill_count,
+            "mountain_count": 0
+            if terrain_layout is None
+            else terrain_layout.mountain_count,
+            "river_edge_count": 0
+            if terrain_layout is None
+            else terrain_layout.river_edge_count,
             "scenario": self.game.scenario.name,
             "scenario_version": self.game.scenario.version,
-            "contract_versions": contract_versions(),
+            "contract_versions": contract_versions(
+                observation_version=self.environment.observation_version
+            ),
             "turn": self.game.state.turn,
             "action_count": len(self.game.actions),
             "action_id": action_id,
@@ -162,7 +254,11 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         before = self.game.snapshot()
         if not self.action_masks()[action_id]:
             return (
-                encode_observation(before, len(self.game.actions)),
+                encode_observation(
+                    before,
+                    len(self.game.actions),
+                    version=self.environment.observation_version,
+                ),
                 -1.0,
                 False,
                 False,
@@ -177,7 +273,9 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         if len(self.game.actions) > MAX_LEGAL_ACTIONS:
             raise RuntimeError("legal episode exceeded the 140-action bound")
         return (
-            encode_observation(after, count),
+            encode_observation(
+                after, count, version=self.environment.observation_version
+            ),
             reward.total,
             after.outcome is not None,
             False,

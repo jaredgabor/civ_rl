@@ -13,7 +13,7 @@ def test_config_round_trip_and_contract_versions() -> None:
     assert AgentConfig.from_dict(json.loads(json.dumps(config.to_dict()))) == config
     assert contract_versions() == {
         "config": 2,
-        "observation": 2,
+        "observation": 3,
         "action": 1,
         "reward": 2,
     }

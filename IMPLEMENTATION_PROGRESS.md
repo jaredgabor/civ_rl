@@ -129,12 +129,11 @@ unchanged; implementation progress is recorded below.
 
 | Terrain ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
-| TR01 | Complete; suite review required | Focused terrain tests: 7 passed; full RL-enabled suite: 254 passed; Ruff lint/format and diff checks passed. Full-suite fresh-process regeneration reproduced the 336-layout digest; all 336 witnesses independently replayed; eight training openings and four longest training capture frames visually inspected. | Strict `terrain-siege-v1` family; exact 192/48/96 profile×distance balance; every named mechanic measurably changes turn-aware approach cost; 304 unique base placements and 336 unique terrain patterns. Proposed digest `96e27dd1e4867ef2c1002da4207bac51395da80959ccb0f1044e003c6013a271`. See `STEP2_TR01_SUITE_REVIEW.md`. |
+| TR01 | Complete; suite accepted | Focused terrain tests: 7 passed; full RL-enabled suite: 254 passed; Ruff lint/format and diff checks passed. Full-suite fresh-process regeneration reproduced the 336-layout digest; all 336 witnesses independently replayed; eight training openings and four longest training capture frames visually inspected. | Strict `terrain-siege-v1` family; exact 192/48/96 profile×distance balance; every named mechanic measurably changes turn-aware approach cost; 304 unique base placements and 336 unique terrain patterns. Accepted digest `96e27dd1e4867ef2c1002da4207bac51395da80959ccb0f1044e003c6013a271`. User noted that future work should prioritize meaningful terrain variation over tight initial-position/distance balance. See `STEP2_TR01_SUITE_REVIEW.md`. |
+| TR02 | Complete | Focused observation/config/environment/reward tests: 58 passed; full RL-enabled suite: 258 passed; Ruff lint/format and diff checks passed. | Observation v3 appends exact 36-tile hill and mountain planes plus the frozen 85-edge river plane to the unchanged 36-value dynamic prefix (193 total). Canonical and Step 1 open maps encode zero map planes. Terrain resets implement the frozen 75/20/5 mixture with uniform terrain-profile sampling and independent source/layout/engine RNG streams. Metadata identifies both suite digests and terrain/base layouts. Historical environment-spec v1 plus observation v2 remains explicitly read-only at 36 inputs; terrain is rejected rather than padded. |
 
-Current blockers: None. The proposed suite's direction, city-location, and
-especially full-edge-start tags are nonuniform; final has no north-edge-start
-formation. These are diagnostics rather than acceptance strata and are called
-out in the review rather than hidden.
+Current blockers: None. The accepted suite's nonuniform geometry tags remain
+diagnostics, not acceptance strata. The user's review clarified that exact
+initial-position and distance balance should not drive later terrain decisions.
 
-Next work: Review and accept or revise `STEP2_TR01_SUITE_REVIEW.md`. Do not begin
-TR02 until the terrain suite digest and its geometry limitation are accepted.
+Next work: TR03 evaluation and training integration.

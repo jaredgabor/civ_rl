@@ -103,7 +103,7 @@ def test_legacy_preset_keeps_raw_reward_but_shares_observation() -> None:
     config = AgentConfig(reward_preset="legacy")
     env = CivSiegeEnv(config=config)
     observation, _ = env.reset(seed=0)
-    assert observation.shape == (36,)
+    assert observation.shape == (193,)
     for _ in range(20):
         observation, reward, done, _, info = env.step(END_TURN_ID)
     assert done and reward == -1
