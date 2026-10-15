@@ -24,7 +24,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 from rl.baselines import ModelPolicy, cpu_threads
 from rl.config import REWARD_PRESETS, AgentConfig, contract_versions, validate_seed
 from rl.env import CivSiegeEnv
-from rl.environment_spec import EnvironmentSpec, PlacementSuite
+from rl.environment_spec import EnvironmentSpec, PlacementSuite, TerrainSuite
 from rl.evaluate import SEED_BANKS, action_kind, evaluate, save_report, selection_score
 from rl.experiment import ExperimentBudget
 from rl.placement_evaluate import (
@@ -33,6 +33,7 @@ from rl.placement_evaluate import (
     evaluate_cases,
     placement_selection_score,
     save_placement_report,
+    terrain_selection_score,
 )
 from rl.rewards import reward_parameters
 
@@ -136,7 +137,8 @@ def _resume_parent(
         raise ValueError("parent training run must be complete")
     if (
         parent.get("seed") != seed
-        or parent.get("contract_versions") != contract_versions()
+        or parent.get("contract_versions")
+        != contract_versions(observation_version=environment.observation_version)
         or AgentConfig.from_dict(parent["config"]) != config
         or tuple(parent.get("validation_seeds", ())) != validation_seeds
         or EnvironmentSpec.from_dict(
@@ -144,6 +146,14 @@ def _resume_parent(
         )
         != environment
         or parent.get("validation_case_digests") != validation_case_digests
+        or (
+            environment.mode == "terrain_train_pool"
+            and parent.get("suite_digests")
+            != {
+                "placement": environment.placement_suite_digest,
+                "terrain": environment.suite_digest,
+            }
+        )
     ):
         raise ValueError(
             "parent seed, config, contracts, and validation bank must match"
@@ -151,7 +161,14 @@ def _resume_parent(
     selection = json.loads((checkpoint.parent.parent / "selection.json").read_text())
     score = tuple(-math.inf if item is None else item for item in selection["score"])
     if (
-        len(score) != (5 if environment.mode == "train_pool" else 3)
+        len(score)
+        != (
+            6
+            if environment.mode == "terrain_train_pool"
+            else 5
+            if environment.mode == "train_pool"
+            else 3
+        )
         or not (checkpoint.parent / "selected.zip").is_file()
     ):
         raise ValueError("parent run lacks a valid selected checkpoint")
@@ -171,6 +188,7 @@ class TrainingMonitor(BaseCallback):
         validation_seeds: tuple[int, ...],
         environment: EnvironmentSpec = EnvironmentSpec(),
         suite: PlacementSuite | None = None,
+        terrain_suite: TerrainSuite | None = None,
         max_seconds: float | None,
         started: float,
     ) -> None:
@@ -182,6 +200,7 @@ class TrainingMonitor(BaseCallback):
         self.validation_seeds = validation_seeds
         self.environment = environment
         self.suite = suite
+        self.terrain_suite = terrain_suite
         self.max_seconds = max_seconds
         self.started = started
         self.next_eval = eval_every
@@ -203,7 +222,16 @@ class TrainingMonitor(BaseCallback):
                 "layout_id",
                 "split",
                 "suite_digest",
+                "scenario_family",
+                "terrain_layout_id",
+                "base_placement_id",
+                "terrain_suite_digest",
+                "placement_suite_digest",
                 "distance_stratum",
+                "terrain_profile",
+                "hill_count",
+                "mountain_count",
+                "river_edge_count",
                 "outcome",
                 "turn",
                 "actions",
@@ -243,7 +271,41 @@ class TrainingMonitor(BaseCallback):
             environment=self.environment,
         )
         parent = self.directory / "validation" / f"step-{step:09d}"
-        if self.environment.mode == "train_pool":
+        if self.environment.mode == "terrain_train_pool":
+            terrain = evaluate_cases(
+                policy,
+                self.suite,
+                build_cases(self.suite, "terrain_validation", self.terrain_suite),
+                config=self.config,
+                terrain_suite=self.terrain_suite,
+            )
+            open_regression = evaluate_cases(
+                policy,
+                self.suite,
+                build_cases(self.suite, "open_regression_validation"),
+                config=self.config,
+            )
+            canonical = evaluate_cases(
+                policy,
+                self.suite,
+                build_cases(self.suite, "canonical_terrain_validation"),
+                config=self.config,
+            )
+            save_placement_report(terrain, parent / "terrain")
+            save_placement_report(open_regression, parent / "open")
+            save_placement_report(canonical, parent / "canonical")
+            score = terrain_selection_score(terrain, open_regression, canonical)
+            capture_rate = terrain.summary["stochastic"]["capture_rate"]
+            deterministic_captures = terrain.summary["deterministic"]["captures"]
+            criteria = [
+                "canonical_retention_gate",
+                "open_regression_retention_gate",
+                "terrain_deterministic_rate",
+                "terrain_stochastic_rate",
+                "earlier_successful_turn",
+                "fewer_successful_actions",
+            ]
+        elif self.environment.mode == "train_pool":
             placement = evaluate_cases(
                 policy,
                 self.suite,
@@ -301,8 +363,20 @@ class TrainingMonitor(BaseCallback):
                     "validation_case_digests": None
                     if self.suite is None
                     else {
-                        bank: cases_digest(build_cases(self.suite, bank))
-                        for bank in ("placement_validation", "canonical_validation")
+                        bank: cases_digest(
+                            build_cases(self.suite, bank, self.terrain_suite)
+                            if self.terrain_suite is not None
+                            else build_cases(self.suite, bank)
+                        )
+                        for bank in (
+                            (
+                                "terrain_validation",
+                                "open_regression_validation",
+                                "canonical_terrain_validation",
+                            )
+                            if self.terrain_suite is not None
+                            else ("placement_validation", "canonical_validation")
+                        )
                     },
                 },
             )
@@ -361,7 +435,16 @@ class TrainingMonitor(BaseCallback):
                         "layout_id": info["layout_id"],
                         "split": info["split"],
                         "suite_digest": info["suite_digest"],
+                        "scenario_family": info["scenario_family"],
+                        "terrain_layout_id": info["terrain_layout_id"],
+                        "base_placement_id": info["base_placement_id"],
+                        "terrain_suite_digest": info["terrain_suite_digest"],
+                        "placement_suite_digest": info["placement_suite_digest"],
                         "distance_stratum": info["distance_stratum"],
+                        "terrain_profile": info["terrain_profile"],
+                        "hill_count": info["hill_count"],
+                        "mountain_count": info["mountain_count"],
+                        "river_edge_count": info["river_edge_count"],
                         "outcome": info["outcome"],
                         "turn": info["turn"],
                         "actions": row["actions"],
@@ -450,6 +533,7 @@ def train(
     stage: str = "standalone",
     environment: EnvironmentSpec = EnvironmentSpec(),
     suite_path: str | Path | None = None,
+    terrain_suite_path: str | Path | None = None,
 ) -> TrainingResult:
     """Train one labeled segment; preserve its checkpoints and budget charge."""
     validate_seed(seed)
@@ -470,19 +554,44 @@ def train(
         or max_seconds <= 0
     ):
         raise ValueError("max_seconds must be finite and positive")
-    if environment.mode not in ("canonical", "train_pool"):
-        raise ValueError("training supports canonical or the accepted training pool")
-    if (environment.mode == "canonical") != (suite_path is None):
-        raise ValueError(
-            "placement training requires one suite path; canonical training requires none"
-        )
+    if environment.mode not in ("canonical", "train_pool", "terrain_train_pool"):
+        raise ValueError("training supports canonical or an accepted training pool")
+    if environment.mode == "canonical" and (
+        suite_path is not None or terrain_suite_path is not None
+    ):
+        raise ValueError("canonical training cannot receive suite paths")
+    if environment.mode == "train_pool" and (
+        suite_path is None or terrain_suite_path is not None
+    ):
+        raise ValueError("placement training requires exactly one suite path")
+    if environment.mode == "terrain_train_pool" and (
+        suite_path is None or terrain_suite_path is None
+    ):
+        raise ValueError("terrain training requires both accepted suite paths")
     suite = None if suite_path is None else PlacementSuite.load(suite_path)
+    terrain_suite = (
+        None
+        if terrain_suite_path is None
+        else TerrainSuite.load(terrain_suite_path, suite_path)
+    )
     validation_case_digests = (
         None
         if suite is None
         else {
-            bank: cases_digest(build_cases(suite, bank))
-            for bank in ("placement_validation", "canonical_validation")
+            bank: cases_digest(
+                build_cases(suite, bank, terrain_suite)
+                if terrain_suite is not None
+                else build_cases(suite, bank)
+            )
+            for bank in (
+                (
+                    "terrain_validation",
+                    "open_regression_validation",
+                    "canonical_terrain_validation",
+                )
+                if terrain_suite is not None
+                else ("placement_validation", "canonical_validation")
+            )
         }
     )
     directory = Path(directory).resolve()
@@ -526,7 +635,7 @@ def train(
     (directory / "checkpoints").mkdir()
     (directory / "validation").mkdir()
     manifest = {
-        "version": 2,
+        "version": 3 if terrain_suite is not None else 2,
         "status": "running",
         "seed": seed,
         "segment_seed": segment_seed,
@@ -543,15 +652,37 @@ def train(
         "validation_seeds": list(validation_seeds),
         "environment_spec": environment.to_dict(),
         "suite_path": None if suite is None else str(suite.path),
+        "terrain_suite_path": None
+        if terrain_suite is None
+        else str(terrain_suite.path),
+        "suite_digests": {
+            "placement": None if suite is None else suite.digest,
+            "terrain": None if terrain_suite is None else terrain_suite.digest,
+        },
         "validation_case_digests": validation_case_digests,
         "config": config.to_dict(),
         "reward_parameters": reward_parameters(config),
-        "contract_versions": contract_versions(),
-        "scenario": "initial-siege" if suite is None else "open-siege-placements-v1",
+        "contract_versions": contract_versions(
+            observation_version=environment.observation_version
+        ),
+        "scenario": "initial-siege"
+        if suite is None
+        else "terrain-siege-v1"
+        if terrain_suite is not None
+        else "open-siege-placements-v1",
         "scenario_version": 1,
         "checkpoint_selection": (
             ["deterministic_capture", "stochastic_capture_rate", "earlier_capture_turn"]
             if suite is None
+            else [
+                "canonical_retention_gate",
+                "open_regression_retention_gate",
+                "terrain_deterministic_rate",
+                "terrain_stochastic_rate",
+                "earlier_successful_turn",
+                "fewer_successful_actions",
+            ]
+            if terrain_suite is not None
             else [
                 "canonical_retention_gate",
                 "placement_deterministic_rate",
@@ -575,7 +706,10 @@ def train(
             vec = DummyVecEnv(
                 [
                     lambda: CivSiegeEnv(
-                        config=config, environment=environment, suite=suite
+                        config=config,
+                        environment=environment,
+                        suite=suite,
+                        terrain_suite=terrain_suite,
                     )
                     for _ in range(config.n_envs)
                 ]
@@ -622,6 +756,7 @@ def train(
                 validation_seeds=validation_seeds,
                 environment=environment,
                 suite=suite,
+                terrain_suite=terrain_suite,
                 max_seconds=max_seconds,
                 started=started,
             )
@@ -724,6 +859,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--suite", type=Path, help="accepted Step 1 suite; enables placement training"
     )
+    parser.add_argument(
+        "--terrain-suite",
+        type=Path,
+        help="accepted Step 2 suite; requires --suite and enables terrain training",
+    )
     parser.add_argument("--stage", default="standalone")
     parser.add_argument(
         "--reward-preset", choices=REWARD_PRESETS, default="turn-damage-v2"
@@ -741,10 +881,13 @@ def main(argv: list[str] | None = None) -> int:
             experiment_max_seconds=args.experiment_max_seconds,
             stage=args.stage,
             config=AgentConfig(reward_preset=args.reward_preset),
-            environment=EnvironmentSpec.train_pool()
+            environment=EnvironmentSpec.terrain_train_pool()
+            if args.terrain_suite
+            else EnvironmentSpec.train_pool()
             if args.suite
             else EnvironmentSpec(),
             suite_path=args.suite,
+            terrain_suite_path=args.terrain_suite,
         )
         print(json.dumps(result.to_dict(), indent=2, allow_nan=False))
         return 0

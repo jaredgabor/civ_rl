@@ -30,20 +30,28 @@ from rl.baselines import (
 )
 from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, contract_versions, validate_seed
 from rl.env import CivSiegeEnv
-from rl.environment_spec import EnvironmentSpec, PlacementSuite
+from rl.environment_spec import EnvironmentSpec, PlacementSuite, TerrainSuite
 from rl.evaluate import action_kind, wilson_interval
 from rl.experiment import ExperimentBudget
 from rl.placement_controller import verify_placement_win
 from rl.rewards import reward_parameters
+from rl.terrain_controller import verify_terrain_win
+from rl.terrain_layouts import PROFILES, TerrainLayout
 
-CASE_BANK_VERSION = 1
-REPORT_VERSION = 4
-SIDECAR_VERSION = 3
+CASE_BANK_VERSION = 2
+REPORT_VERSION = 5
+SIDECAR_VERSION = 4
 BANKS = {
     "placement_validation": ("validation", 2, 100_000),
     "placement_final": ("final", 5, 200_000),
     "canonical_validation": ("canonical", 50, 300_000),
     "canonical_final": ("canonical", 200, 400_000),
+    "terrain_validation": ("validation", 2, 500_000),
+    "terrain_final": ("final", 5, 600_000),
+    "open_regression_validation": ("validation", 1, 700_000),
+    "open_regression_final": ("final", 2, 800_000),
+    "canonical_terrain_validation": ("canonical", 25, 900_000),
+    "canonical_terrain_final": ("canonical", 100, 1_000_000),
 }
 
 
@@ -68,17 +76,66 @@ class EvaluationCase:
             raise ValueError("deterministic flag must be boolean")
 
 
-def build_cases(suite: PlacementSuite, bank: str) -> tuple[EvaluationCase, ...]:
+def _stable_open_subset(
+    suite: PlacementSuite, split: str, count: int
+) -> tuple[str, ...]:
+    """Select a stable regression subset while spreading geometry tags."""
+    rows = list(suite.for_split(split))
+    if len(rows) < count:
+        raise ValueError("placement suite is too small for the regression bank")
+    selected = []
+    direction = Counter()
+    location = Counter()
+    distance = Counter()
+    while len(selected) < count:
+        row = min(
+            rows,
+            key=lambda item: (
+                distance[item.distance_stratum],
+                direction[item.direction_sector],
+                location[item.city_location],
+                hashlib.sha256(item.layout_id.encode()).hexdigest(),
+            ),
+        )
+        rows.remove(row)
+        selected.append(row.layout_id)
+        distance[row.distance_stratum] += 1
+        direction[row.direction_sector] += 1
+        location[row.city_location] += 1
+    return tuple(selected)
+
+
+def build_cases(
+    suite: PlacementSuite, bank: str, terrain_suite: TerrainSuite | None = None
+) -> tuple[EvaluationCase, ...]:
     """Build a fixed, ordered bank; deterministic once and sampled N/layout."""
     if bank not in BANKS:
         raise ValueError("unknown Step 1 bank")
     split, samples, seed_base = BANKS[bank]
-    layouts = (
-        ("canonical",)
-        if split == "canonical"
-        else tuple(row.layout_id for row in suite.for_split(split))
-    )
+    if split == "canonical":
+        layouts = ("canonical",)
+    elif bank.startswith("terrain"):
+        if terrain_suite is None:
+            raise ValueError("terrain bank requires the accepted terrain suite")
+        layouts = tuple(row.layout_id for row in terrain_suite.for_split(split))
+    elif bank.startswith("open_regression"):
+        layouts = _stable_open_subset(suite, split, 48 if split == "validation" else 96)
+    else:
+        layouts = tuple(row.layout_id for row in suite.for_split(split))
     result = []
+    milestone = (
+        "step2"
+        if bank
+        in {
+            "terrain_validation",
+            "terrain_final",
+            "open_regression_validation",
+            "open_regression_final",
+            "canonical_terrain_validation",
+            "canonical_terrain_final",
+        }
+        else "step1"
+    )
     for index, layout_id in enumerate(layouts):
         engine_seed = seed_base + index
         for sample in range(-1, samples):
@@ -86,7 +143,7 @@ def build_cases(suite: PlacementSuite, bank: str) -> tuple[EvaluationCase, ...]:
             label = "det" if deterministic else f"sample-{sample:03d}"
             result.append(
                 EvaluationCase(
-                    f"step1-{bank}-{index:03d}-{label}",
+                    f"{milestone}-{bank}-{index:03d}-{label}",
                     bank,
                     layout_id,
                     split,
@@ -116,6 +173,8 @@ class ReferenceControllerPolicy:
     def prepare(self, env: CivSiegeEnv) -> None:
         if env._layout is None:
             actions = INITIAL_VICTORY_TRACE.actions
+        elif isinstance(env._layout, TerrainLayout):
+            actions = verify_terrain_win(env.game.scenario).actions
         else:
             actions = verify_placement_win(env.game.scenario).actions
         self._actions = tuple(encode_action(action) for action in actions)
@@ -185,6 +244,8 @@ class PlacementReport:
     elapsed_seconds: float
     replays: dict[str, ReplayRecord]
     sidecars: dict[str, dict]
+    observation_version: int = 3
+    placement_suite_digest: str | None = None
 
     @property
     def summary(self) -> dict:
@@ -194,6 +255,19 @@ class PlacementReport:
             "direction_sector": tuple(range(6)),
             "city_location": ("interior", "edge", "corner"),
         }
+        if self.bank.startswith("terrain"):
+            dimensions.update(
+                {
+                    "terrain_profile": PROFILES,
+                    "hill_count": tuple(sorted({row["hill_count"] for row in rows})),
+                    "mountain_count": tuple(
+                        sorted({row["mountain_count"] for row in rows})
+                    ),
+                    "river_edge_count": tuple(
+                        sorted({row["river_edge_count"] for row in rows})
+                    ),
+                }
+            )
         tags = {
             name: {
                 str(value): _group_summary([row for row in rows if row[name] == value])
@@ -218,7 +292,7 @@ class PlacementReport:
             }
             for name, values in dimensions.items()
         }
-        if self.bank.startswith("placement"):
+        if self.bank.startswith(("placement", "open_regression", "terrain")):
             tags["edge_start"] = {
                 edge: _group_summary(
                     [row for row in rows if edge in row["edge_starts"]]
@@ -251,8 +325,12 @@ class PlacementReport:
                 [r for r in rows if not r["deterministic"]],
                 canonical=self.bank.startswith("canonical"),
             ),
-            "by_tag": tags if self.bank.startswith("placement") else {},
-            "by_tag_mode": tags_by_mode if self.bank.startswith("placement") else {},
+            "by_tag": tags
+            if self.bank.startswith(("placement", "open_regression", "terrain"))
+            else {},
+            "by_tag_mode": tags_by_mode
+            if self.bank.startswith(("placement", "open_regression", "terrain"))
+            else {},
             "invalid_actions": 0,
             "elapsed_seconds": self.elapsed_seconds,
         }
@@ -262,8 +340,14 @@ class PlacementReport:
             "evaluation_version": REPORT_VERSION,
             "case_bank_version": CASE_BANK_VERSION,
             "environment_spec_version": EnvironmentSpec().version,
-            "contract_versions": contract_versions(),
+            "contract_versions": contract_versions(
+                observation_version=self.observation_version
+            ),
             "suite_digest": self.suite_digest,
+            "terrain_suite_digest": self.suite_digest
+            if self.bank.startswith("terrain")
+            else None,
+            "placement_suite_digest": self.placement_suite_digest,
             "case_digest": self.case_digest,
             "config": self.config.to_dict(),
             "reward_parameters": reward_parameters(self.config),
@@ -304,12 +388,53 @@ def placement_selection_score(
     )
 
 
+def terrain_selection_score(
+    terrain: PlacementReport,
+    open_regression: PlacementReport,
+    canonical: PlacementReport,
+) -> tuple:
+    """Rank retention gates before terrain learning, then successful efficiency."""
+    if (
+        terrain.bank != "terrain_validation"
+        or open_regression.bank != "open_regression_validation"
+        or canonical.bank != "canonical_terrain_validation"
+    ):
+        raise ValueError("terrain selection requires all three validation banks")
+    if (
+        len({terrain.policy, open_regression.policy, canonical.policy}) != 1
+        or len({terrain.config, open_regression.config, canonical.config}) != 1
+    ):
+        raise ValueError("selection reports must use the same policy and config")
+    if not terrain.episodes or not open_regression.episodes or not canonical.episodes:
+        raise ValueError("selection requires nonempty reports")
+    t, o, c = terrain.summary, open_regression.summary, canonical.summary
+    canonical_gate = (
+        c["deterministic"]["capture_rate"] == 1
+        and c["stochastic"]["capture_rate"] >= 0.9
+    )
+    open_gate = (
+        o["deterministic"]["capture_rate"] >= 0.85
+        and o["stochastic"]["capture_rate"] >= 0.85
+    )
+    turns = t["stochastic"]["mean_capture_turn"]
+    actions = t["stochastic"]["mean_capture_actions"]
+    return (
+        int(canonical_gate),
+        int(open_gate),
+        t["deterministic"]["capture_rate"],
+        t["stochastic"]["capture_rate"],
+        -math.inf if turns is None else -turns,
+        -math.inf if actions is None else -actions,
+    )
+
+
 def evaluate_cases(
     policy: Policy,
     suite: PlacementSuite,
     cases: tuple[EvaluationCase, ...],
     *,
     config: AgentConfig = AgentConfig(),
+    terrain_suite: TerrainSuite | None = None,
 ) -> PlacementReport:
     """Evaluate explicit cases with private envs and no caller RNG side effects."""
     if not cases or len({case.case_id for case in cases}) != len(cases):
@@ -322,13 +447,35 @@ def evaluate_cases(
     if isinstance(policy, RandomLegalPolicy) and any(c.deterministic for c in cases):
         raise ValueError("random baseline has no deterministic policy")
     split = BANKS[bank][0]
-    environment = (
-        EnvironmentSpec() if split == "canonical" else EnvironmentSpec.fixed(split)
+    historical = (
+        isinstance(policy, ModelPolicy) and policy.environment.observation_version == 2
     )
+    if bank.startswith("terrain"):
+        if terrain_suite is None:
+            raise ValueError("terrain evaluation requires a terrain suite")
+        if historical:
+            raise ValueError("historical observation v2 cannot evaluate terrain")
+        environment = EnvironmentSpec.terrain_fixed(split)
+    elif historical:
+        environment = EnvironmentSpec.from_dict(
+            {
+                "version": 1,
+                "mode": "canonical" if split == "canonical" else "fixed",
+                "family": None if split == "canonical" else "open-siege-placements-v1",
+                "suite_digest": None if split == "canonical" else suite.digest,
+                "split": None if split == "canonical" else split,
+                "canonical_probability": 0.0,
+            }
+        )
+    else:
+        environment = (
+            EnvironmentSpec() if split == "canonical" else EnvironmentSpec.fixed(split)
+        )
     env = CivSiegeEnv(
         config=config,
         environment=environment,
         suite=None if split == "canonical" else suite,
+        terrain_suite=terrain_suite if bank.startswith("terrain") else None,
     )
     episodes, replays, sidecars = [], {}, {}
     started = perf_counter()
@@ -388,7 +535,19 @@ def evaluate_cases(
                 sequence = tuple(encode_action(action) for action in env.game.actions)
                 episode = {
                     **asdict(case),
-                    "suite_digest": suite.digest if split != "canonical" else None,
+                    "suite_digest": terrain_suite.digest
+                    if bank.startswith("terrain")
+                    else suite.digest
+                    if split != "canonical"
+                    else None,
+                    "terrain_suite_digest": terrain_suite.digest
+                    if bank.startswith("terrain")
+                    else None,
+                    "placement_suite_digest": suite.digest
+                    if split != "canonical"
+                    else None,
+                    "scenario_family": opening_info["scenario_family"],
+                    "base_placement_id": opening_info["base_placement_id"],
                     "distance_stratum": None
                     if layout is None
                     else layout.distance_stratum,
@@ -397,6 +556,18 @@ def evaluate_cases(
                     else layout.direction_sector,
                     "city_location": None if layout is None else layout.city_location,
                     "edge_starts": () if layout is None else layout.edge_starts,
+                    "terrain_profile": None
+                    if not isinstance(layout, TerrainLayout)
+                    else layout.profile,
+                    "hill_count": 0
+                    if not isinstance(layout, TerrainLayout)
+                    else layout.hill_count,
+                    "mountain_count": 0
+                    if not isinstance(layout, TerrainLayout)
+                    else layout.mountain_count,
+                    "river_edge_count": 0
+                    if not isinstance(layout, TerrainLayout)
+                    else layout.river_edge_count,
                     "outcome": snapshot.outcome.value,
                     "turn": snapshot.turn,
                     "action_count": len(sequence),
@@ -427,7 +598,9 @@ def evaluate_cases(
                     if snapshot.outcome == Outcome.CITY_CAPTURED
                     else "failure"
                 )
-                key = f"{'det' if case.deterministic else 'sample'}-{layout.distance_stratum if layout else 'canonical'}-{outcome_key}"
+                profile = layout.profile if isinstance(layout, TerrainLayout) else None
+                tag = profile or (layout.distance_stratum if layout else "canonical")
+                key = f"{'det' if case.deterministic else 'sample'}-{tag}-{outcome_key}"
                 if key not in replays:
                     record = record_game(env.game)
                     replays[key] = record
@@ -437,7 +610,9 @@ def evaluate_cases(
                         "suite_digest": episode["suite_digest"],
                         "environment_spec": environment.to_dict(),
                         "replay_digest": record.digest,
-                        "contract_versions": contract_versions(),
+                        "contract_versions": contract_versions(
+                            observation_version=environment.observation_version
+                        ),
                         "reward_parameters": reward_parameters(config),
                         "policy": policy.label,
                         "action_ids": list(sequence),
@@ -461,12 +636,18 @@ def evaluate_cases(
         policy.label,
         bank,
         config,
-        suite.digest if split != "canonical" else None,
+        terrain_suite.digest
+        if bank.startswith("terrain")
+        else suite.digest
+        if split != "canonical"
+        else None,
         cases_digest(cases),
         tuple(episodes),
         perf_counter() - started,
         replays,
         sidecars,
+        environment.observation_version,
+        suite.digest if split != "canonical" else None,
     )
 
 
@@ -526,7 +707,7 @@ def compare_saved_reports(paths: tuple[str | Path, ...]) -> dict:
         raise ValueError("comparison needs at least one report")
     reports = [json.loads(Path(path).read_text()) for path in paths]
     for report in reports:
-        if report.get("evaluation_version") not in (3, REPORT_VERSION):
+        if report.get("evaluation_version") not in (3, 4, REPORT_VERSION):
             raise ValueError(
                 "Step 1 comparison requires v3/v4 placement reports; historical older reports use rl.compare"
             )
@@ -564,6 +745,7 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--baseline", choices=("reference", "random", "untrained"))
     source.add_argument("--model", type=Path)
     parser.add_argument("--suite", type=Path, required=True)
+    parser.add_argument("--terrain-suite", type=Path)
     parser.add_argument("--bank", choices=tuple(BANKS), required=True)
     parser.add_argument(
         "--mode", choices=("all", "deterministic", "stochastic"), default="all"
@@ -591,7 +773,16 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Step 1 experiment wall-time cap is exhausted")
         started = perf_counter()
         suite = PlacementSuite.load(args.suite)
-        cases = build_cases(suite, args.bank)
+        terrain_suite = (
+            None
+            if args.terrain_suite is None
+            else TerrainSuite.load(args.terrain_suite, args.suite)
+        )
+        if args.bank.startswith("terrain") != (terrain_suite is not None):
+            raise ValueError(
+                "terrain banks require --terrain-suite; other banks must omit it"
+            )
+        cases = build_cases(suite, args.bank, terrain_suite)
         if args.mode != "all":
             cases = tuple(
                 row
@@ -612,7 +803,9 @@ def main(argv: list[str] | None = None) -> int:
             if isinstance(policy, (UntrainedPolicy, ModelPolicy))
             else AgentConfig()
         )
-        report = evaluate_cases(policy, suite, cases, config=config)
+        report = evaluate_cases(
+            policy, suite, cases, config=config, terrain_suite=terrain_suite
+        )
         save_placement_report(report, args.output)
         if budget is not None:
             budget.charge_evaluation(
@@ -621,7 +814,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report.summary, indent=2, allow_nan=False))
         return 0
     except (ValueError, RuntimeError, OSError, KeyError) as error:
-        parser.exit(2, f"Step 1 evaluation error: {error}\n")
+        parser.exit(2, f"Siege evaluation error: {error}\n")
 
 
 if __name__ == "__main__":

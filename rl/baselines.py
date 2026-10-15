@@ -145,17 +145,55 @@ class ModelPolicy:
     def load(cls, checkpoint: str | Path) -> "ModelPolicy":
         checkpoint = Path(checkpoint)
         manifest = json.loads((checkpoint.parent.parent / "manifest.json").read_text())
-        if manifest["contract_versions"] != contract_versions():
-            raise ValueError("checkpoint contract versions do not match this code")
+        contracts = manifest.get("contract_versions")
+        if (
+            type(contracts) is not dict
+            or contracts.get("observation") not in (2, 3)
+            or any(
+                contracts.get(name) != value
+                for name, value in (("config", 2), ("action", 1), ("reward", 2))
+            )
+        ):
+            raise ValueError("checkpoint contract versions are unsupported")
         if "environment_spec" in manifest:
             environment = EnvironmentSpec.from_dict(manifest["environment_spec"])
         elif manifest.get("version") == 1:
-            environment = EnvironmentSpec()  # Historical manifests are canonical.
+            environment = EnvironmentSpec.from_dict(
+                {
+                    "version": 1,
+                    "mode": "canonical",
+                    "family": None,
+                    "suite_digest": None,
+                    "split": None,
+                    "canonical_probability": 0.0,
+                }
+            )
         else:
             raise ValueError("checkpoint manifest lacks environment specification")
+        expected_contracts = contract_versions(
+            observation_version=environment.observation_version
+        )
+        if manifest["contract_versions"] != expected_contracts:
+            raise ValueError(
+                "checkpoint contract versions do not match its environment"
+            )
         config = AgentConfig.from_dict(manifest["config"])
         model = MaskablePPO.load(checkpoint, device="cpu")
-        probe = CivSiegeEnv(config=config)
+        probe_environment = (
+            EnvironmentSpec.from_dict(
+                {
+                    "version": 1,
+                    "mode": "canonical",
+                    "family": None,
+                    "suite_digest": None,
+                    "split": None,
+                    "canonical_probability": 0.0,
+                }
+            )
+            if environment.observation_version == 2
+            else EnvironmentSpec()
+        )
+        probe = CivSiegeEnv(config=config, environment=probe_environment)
         try:
             if (
                 model.observation_space != probe.observation_space

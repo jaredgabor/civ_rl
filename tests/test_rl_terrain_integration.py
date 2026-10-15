@@ -1,0 +1,308 @@
+"""Step 2 evaluation banks, ranking, vector metadata, and training contracts."""
+
+import csv
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from stable_baselines3.common.vec_env import DummyVecEnv
+
+from replay.record import load_record
+from rl.actions import END_TURN_ID
+from rl.baselines import ModelPolicy
+from rl.config import AgentConfig
+from rl.env import CivSiegeEnv
+from rl.environment_spec import (
+    ACCEPTED_SUITE_DIGEST,
+    ACCEPTED_TERRAIN_SUITE_DIGEST,
+    EnvironmentSpec,
+    PlacementSuite,
+    TerrainSuite,
+)
+from rl.placement_evaluate import (
+    EvaluationCase,
+    ReferenceControllerPolicy,
+    build_cases,
+    cases_digest,
+    evaluate_cases,
+    save_placement_report,
+    terrain_selection_score,
+)
+from rl.placement_suite import enumerate_candidates
+from rl.placements import make_placement
+from rl.terrain_layouts import PROFILES, TerrainLayout
+from rl.train import _resume_parent, train
+
+SMOKE = replace(AgentConfig(), n_envs=2, n_steps=8, batch_size=8, n_epochs=1)
+
+
+def _sources(*, full_placement: bool = False) -> tuple[PlacementSuite, TerrainSuite]:
+    base_train = make_placement((4, 4), ((1, 3), (2, 3)), (2, 2), split="train")
+    base_validation = make_placement(
+        (4, 4), ((1, 3), (2, 3)), (2, 2), split="validation"
+    )
+    terrain = (
+        (2, 3, 2, 2, 2, 2),
+        (2, 2, 3, 2, 2, 2),
+        (2, 2, 2, 2, 3, 2),
+        (2, 2, 2, 3, 2, 2),
+        (2, 2, 2, 2, 2, 2),
+        (2, 2, 2, 2, 3, 2),
+    )
+
+    def layout(base, profile, split):
+        return TerrainLayout(
+            f"fixture-{split}-{profile}",
+            split,
+            base.layout_id,
+            base.city,
+            base.warriors,
+            base.slinger,
+            base.distance_stratum,
+            base.direction_sector,
+            base.city_location,
+            base.edge_starts,
+            profile,
+            terrain,
+            (((0, 0), (0, 1)),),
+            5,
+            0,
+            1,
+            ("hills",),
+        )
+
+    terrain_rows = tuple(
+        layout(base_train, profile, "train") for profile in PROFILES
+    ) + (layout(base_validation, "hills", "validation"),)
+    placements = [base_train, base_validation]
+    if full_placement:
+        candidates, _ = enumerate_candidates()
+        for split, count in (("validation", 96), ("final", 192)):
+            placements.extend(
+                make_placement(row.city, row.warriors, row.slinger, split=split)
+                for row in candidates[:count]
+            )
+    placement_suite = PlacementSuite(
+        Path("placement"), ACCEPTED_SUITE_DIGEST, tuple(placements)
+    )
+    terrain_suite = TerrainSuite(
+        Path("terrain"),
+        Path("placement"),
+        ACCEPTED_TERRAIN_SUITE_DIGEST,
+        ACCEPTED_SUITE_DIGEST,
+        terrain_rows,
+    )
+    return placement_suite, terrain_suite
+
+
+def test_step2_case_banks_are_stable_and_have_frozen_sizes() -> None:
+    placement, terrain = _sources(full_placement=True)
+    validation = build_cases(placement, "open_regression_validation")
+    final = build_cases(placement, "open_regression_final")
+    terrain_cases = build_cases(placement, "terrain_validation", terrain)
+    canonical = build_cases(placement, "canonical_terrain_validation")
+    assert (len(validation), len(final), len(terrain_cases), len(canonical)) == (
+        96,
+        288,
+        3,
+        26,
+    )
+    assert len({case.layout_id for case in validation}) == 48
+    assert len({case.layout_id for case in final}) == 96
+    assert cases_digest(validation) == cases_digest(
+        build_cases(placement, "open_regression_validation")
+    )
+    assert not {case.sampling_seed for case in validation} & {
+        case.sampling_seed for case in final
+    }
+
+
+def test_terrain_report_clusters_modes_and_retention_gates_dominate(tmp_path) -> None:
+    placement, terrain_suite = _sources()
+    terrain_cases = build_cases(placement, "terrain_validation", terrain_suite)[:3]
+    terrain = evaluate_cases(
+        ReferenceControllerPolicy(),
+        placement,
+        terrain_cases,
+        terrain_suite=terrain_suite,
+    )
+    open_cases = (
+        EvaluationCase(
+            "open-det",
+            "open_regression_validation",
+            placement.layouts[1].layout_id,
+            "validation",
+            1,
+            2,
+            True,
+        ),
+        EvaluationCase(
+            "open-sample",
+            "open_regression_validation",
+            placement.layouts[1].layout_id,
+            "validation",
+            1,
+            3,
+            False,
+        ),
+    )
+    open_report = evaluate_cases(ReferenceControllerPolicy(), placement, open_cases)
+    canonical = evaluate_cases(
+        ReferenceControllerPolicy(),
+        placement,
+        build_cases(placement, "canonical_terrain_validation")[:2],
+    )
+    score = terrain_selection_score(terrain, open_report, canonical)
+    assert score[:2] == (1, 1)
+    assert (
+        terrain.summary["by_tag_mode"]["terrain_profile"]["hills"]["deterministic"][
+            "layouts"
+        ]
+        == 1
+    )
+    failed_open = replace(
+        open_report,
+        episodes=tuple(
+            {**row, "outcome": "turn_limit"} for row in open_report.episodes
+        ),
+    )
+    assert terrain_selection_score(terrain, failed_open, canonical)[1] == 0
+    failed_canonical = replace(
+        canonical,
+        episodes=(
+            {**canonical.episodes[0], "outcome": "turn_limit"},
+            canonical.episodes[1],
+        ),
+    )
+    assert terrain_selection_score(terrain, open_report, failed_canonical)[0] == 0
+    destination = save_placement_report(terrain, tmp_path / "terrain-report")
+    assert (
+        json.loads((destination / "report.json").read_text())["terrain_suite_digest"]
+        == ACCEPTED_TERRAIN_SUITE_DIGEST
+    )
+    replay_key = next(iter(terrain.replays))
+    assert (
+        load_record(destination / f"{replay_key}.json").verify().state.outcome.value
+        == "city_captured"
+    )
+
+
+def test_terrain_vec_autoreset_preserves_terminal_identity() -> None:
+    placement, terrain_suite = _sources()
+    spec = EnvironmentSpec.terrain_train_pool()
+    vec = DummyVecEnv(
+        [
+            lambda: CivSiegeEnv(
+                environment=spec,
+                suite=placement,
+                terrain_suite=terrain_suite,
+            )
+        ]
+    )
+    vec.seed(29)
+    vec.reset()
+    for _ in range(20):
+        ending = vec.envs[0]._info()
+        _, _, dones, infos = vec.step([END_TURN_ID])
+    assert dones[0]
+    for key in (
+        "scenario_family",
+        "terrain_layout_id",
+        "base_placement_id",
+        "terrain_profile",
+        "engine_seed",
+    ):
+        assert infos[0][key] == ending[key]
+    assert infos[0]["terminal_observation"].shape == (193,)
+    vec.close()
+
+
+def test_terrain_training_manifest_reload_and_resume_identity(
+    monkeypatch, tmp_path
+) -> None:
+    placement, terrain_suite = _sources()
+    monkeypatch.setattr(PlacementSuite, "load", lambda _: placement)
+    monkeypatch.setattr(TerrainSuite, "load", lambda *_: terrain_suite)
+
+    def tiny_cases(selected, bank, selected_terrain=None):
+        if bank == "terrain_validation":
+            return build_cases(selected, bank, selected_terrain)[:2]
+        if bank == "open_regression_validation":
+            return (
+                EvaluationCase(
+                    "open-det",
+                    bank,
+                    selected.layouts[1].layout_id,
+                    "validation",
+                    1,
+                    2,
+                    True,
+                ),
+                EvaluationCase(
+                    "open-sample",
+                    bank,
+                    selected.layouts[1].layout_id,
+                    "validation",
+                    1,
+                    3,
+                    False,
+                ),
+            )
+        return build_cases(selected, bank)[:2]
+
+    monkeypatch.setattr("rl.train.build_cases", tiny_cases)
+    run = tmp_path / "terrain-smoke"
+    result = train(
+        seed=8,
+        total_timesteps=160,
+        directory=run,
+        config=SMOKE,
+        eval_every=160,
+        validation_seeds=(30_000,),
+        environment=EnvironmentSpec.terrain_train_pool(),
+        suite_path="placement",
+        terrain_suite_path="terrain",
+    )
+    assert result.optimizer_updates > 0 and result.invalid_actions == 0
+    manifest = json.loads((run / "manifest.json").read_text())
+    assert manifest["version"] == 3
+    assert manifest["suite_digests"] == {
+        "placement": ACCEPTED_SUITE_DIGEST,
+        "terrain": ACCEPTED_TERRAIN_SUITE_DIGEST,
+    }
+    assert set(manifest["validation_case_digests"]) == {
+        "terrain_validation",
+        "open_regression_validation",
+        "canonical_terrain_validation",
+    }
+    assert (run / "validation" / "step-000000160" / "terrain" / "report.json").exists()
+    assert (
+        ModelPolicy.load(run / "checkpoints" / "latest.zip").environment
+        == EnvironmentSpec.terrain_train_pool()
+    )
+    with (run / "episodes.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert rows and all(row["scenario_family"] for row in rows)
+    with pytest.raises(ValueError, match="must match"):
+        _resume_parent(
+            run / "checkpoints" / "latest.zip",
+            seed=8,
+            config=SMOKE,
+            validation_seeds=(30_000,),
+            environment=EnvironmentSpec.terrain_train_pool(),
+            validation_case_digests={"terrain_validation": "wrong"},
+        )
+    manifest_path = run / "manifest.json"
+    corrupted = dict(manifest)
+    corrupted["suite_digests"] = {**manifest["suite_digests"], "terrain": "wrong"}
+    manifest_path.write_text(json.dumps(corrupted))
+    with pytest.raises(ValueError, match="must match"):
+        _resume_parent(
+            run / "checkpoints" / "latest.zip",
+            seed=8,
+            config=SMOKE,
+            validation_seeds=(30_000,),
+            environment=EnvironmentSpec.terrain_train_pool(),
+            validation_case_digests=manifest["validation_case_digests"],
+        )
