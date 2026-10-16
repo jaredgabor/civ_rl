@@ -12,6 +12,7 @@ from rl.env import CivSiegeEnv
 from rl.environment_spec import (
     ACCEPTED_SUITE_DIGEST,
     ACCEPTED_TERRAIN_SUITE_DIGEST,
+    MM06_COMPARISON_TERRAIN_SUITE_DIGEST,
     EnvironmentSpec,
     PlacementSuite,
     TerrainSuite,
@@ -177,3 +178,15 @@ def test_environment_codec_preserves_historical_v2_contract() -> None:
     observation, info = env.reset(seed=5)
     assert observation.shape == (36,)
     assert info["contract_versions"]["observation"] == 2
+
+
+def test_mm06_suite_is_allowed_for_fixed_evaluation_only() -> None:
+    spec = EnvironmentSpec.terrain_fixed(
+        "validation", suite_digest=MM06_COMPARISON_TERRAIN_SUITE_DIGEST
+    )
+    assert spec.suite_digest == MM06_COMPARISON_TERRAIN_SUITE_DIGEST
+    with pytest.raises(ValueError, match="terrain pool"):
+        replace(
+            EnvironmentSpec.terrain_train_pool(),
+            suite_digest=MM06_COMPARISON_TERRAIN_SUITE_DIGEST,
+        )

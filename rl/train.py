@@ -213,6 +213,7 @@ class TrainingMonitor(BaseCallback):
         environment: EnvironmentSpec = EnvironmentSpec(),
         suite: PlacementSuite | None = None,
         terrain_suite: TerrainSuite | None = None,
+        validation_terrain_suite: TerrainSuite | None = None,
         max_seconds: float | None,
         started: float,
         model_family: str = LEGACY_MLP,
@@ -227,6 +228,7 @@ class TrainingMonitor(BaseCallback):
         self.environment = environment
         self.suite = suite
         self.terrain_suite = terrain_suite
+        self.validation_terrain_suite = validation_terrain_suite or terrain_suite
         self.max_seconds = max_seconds
         self.started = started
         self.model_family = model_family
@@ -311,9 +313,13 @@ class TrainingMonitor(BaseCallback):
             terrain = evaluate_cases(
                 policy,
                 self.suite,
-                build_cases(self.suite, "terrain_validation", self.terrain_suite),
+                build_cases(
+                    self.suite,
+                    "terrain_validation",
+                    self.validation_terrain_suite,
+                ),
                 config=self.config,
-                terrain_suite=self.terrain_suite,
+                terrain_suite=self.validation_terrain_suite,
             )
             open_regression = evaluate_cases(
                 policy,
@@ -400,7 +406,11 @@ class TrainingMonitor(BaseCallback):
                     if self.suite is None
                     else {
                         bank: cases_digest(
-                            build_cases(self.suite, bank, self.terrain_suite)
+                            build_cases(
+                                self.suite,
+                                bank,
+                                self.validation_terrain_suite,
+                            )
                             if self.terrain_suite is not None
                             else build_cases(self.suite, bank)
                         )
@@ -592,6 +602,7 @@ def train(
     environment: EnvironmentSpec = EnvironmentSpec(),
     suite_path: str | Path | None = None,
     terrain_suite_path: str | Path | None = None,
+    validation_terrain_suite_path: str | Path | None = None,
     model_family: str = LEGACY_MLP,
     candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
 ) -> TrainingResult:
@@ -622,11 +633,15 @@ def train(
     if environment.mode not in ("canonical", "train_pool", "terrain_train_pool"):
         raise ValueError("training supports canonical or an accepted training pool")
     if environment.mode == "canonical" and (
-        suite_path is not None or terrain_suite_path is not None
+        suite_path is not None
+        or terrain_suite_path is not None
+        or validation_terrain_suite_path is not None
     ):
         raise ValueError("canonical training cannot receive suite paths")
     if environment.mode == "train_pool" and (
-        suite_path is None or terrain_suite_path is not None
+        suite_path is None
+        or terrain_suite_path is not None
+        or validation_terrain_suite_path is not None
     ):
         raise ValueError("placement training requires exactly one suite path")
     if environment.mode == "terrain_train_pool" and (
@@ -639,12 +654,19 @@ def train(
         if terrain_suite_path is None
         else TerrainSuite.load(terrain_suite_path, suite_path)
     )
+    if validation_terrain_suite_path is not None and terrain_suite is None:
+        raise ValueError("a comparison validation suite requires terrain training")
+    validation_terrain_suite = (
+        terrain_suite
+        if validation_terrain_suite_path is None
+        else TerrainSuite.load(validation_terrain_suite_path, suite_path)
+    )
     validation_case_digests = (
         None
         if suite is None
         else {
             bank: cases_digest(
-                build_cases(suite, bank, terrain_suite)
+                build_cases(suite, bank, validation_terrain_suite)
                 if terrain_suite is not None
                 else build_cases(suite, bank)
             )
@@ -726,11 +748,17 @@ def train(
         "terrain_suite_path": None
         if terrain_suite is None
         else str(terrain_suite.path),
+        "validation_terrain_suite_path": None
+        if validation_terrain_suite is terrain_suite
+        else str(validation_terrain_suite.path),
         "suite_digests": {
             "placement": None if suite is None else suite.digest,
             "terrain": None if terrain_suite is None else terrain_suite.digest,
         },
         "validation_case_digests": validation_case_digests,
+        "validation_terrain_suite_digest": None
+        if validation_terrain_suite is terrain_suite
+        else validation_terrain_suite.digest,
         "config": config.to_dict(),
         "reward_parameters": reward_parameters(config),
         "contract_versions": model_contract_versions(
@@ -827,6 +855,7 @@ def train(
                 environment=environment,
                 suite=suite,
                 terrain_suite=terrain_suite,
+                validation_terrain_suite=validation_terrain_suite,
                 max_seconds=max_seconds,
                 started=started,
                 model_family=model_family,
@@ -937,6 +966,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="accepted Step 2 suite; requires --suite and enables terrain training",
     )
+    parser.add_argument(
+        "--validation-terrain-suite",
+        type=Path,
+        help="frozen MM06 comparison suite used only for terrain validation",
+    )
     parser.add_argument("--stage", default="standalone")
     parser.add_argument("--model-family", choices=MODEL_FAMILIES, default=LEGACY_MLP)
     parser.add_argument(
@@ -966,6 +1000,7 @@ def main(argv: list[str] | None = None) -> int:
             else EnvironmentSpec(),
             suite_path=args.suite,
             terrain_suite_path=args.terrain_suite,
+            validation_terrain_suite_path=args.validation_terrain_suite,
             model_family=args.model_family,
             candidate_capacity=args.candidate_capacity,
         )

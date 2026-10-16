@@ -19,6 +19,9 @@ ACCEPTED_SUITE_DIGEST = (
 ACCEPTED_TERRAIN_SUITE_DIGEST = (
     "96e27dd1e4867ef2c1002da4207bac51395da80959ccb0f1044e003c6013a271"
 )
+MM06_COMPARISON_TERRAIN_SUITE_DIGEST = (
+    "fd3962dae2a9f43fb9d68243ee07b721c6141a0c941c247436340fbc78456c75"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,23 +69,31 @@ class EnvironmentSpec:
         elif self.mode in ("terrain_fixed", "terrain_train_pool"):
             if (
                 self.family != TERRAIN_FAMILY
-                or self.suite_digest != ACCEPTED_TERRAIN_SUITE_DIGEST
                 or self.placement_suite_digest != ACCEPTED_SUITE_DIGEST
             ):
-                raise ValueError("terrain mode requires both accepted suite digests")
+                raise ValueError("terrain mode requires frozen suite digests")
             if self.mode == "terrain_fixed":
-                if self.split not in SPLITS or any(
-                    (
-                        self.canonical_probability,
-                        self.placement_probability,
-                        self.terrain_probability,
+                if (
+                    self.suite_digest
+                    not in (
+                        ACCEPTED_TERRAIN_SUITE_DIGEST,
+                        MM06_COMPARISON_TERRAIN_SUITE_DIGEST,
+                    )
+                    or self.split not in SPLITS
+                    or any(
+                        (
+                            self.canonical_probability,
+                            self.placement_probability,
+                            self.terrain_probability,
+                        )
                     )
                 ):
                     raise ValueError(
                         "fixed terrain mode requires one split and no mixture"
                     )
             elif (
-                self.split != "train"
+                self.suite_digest != ACCEPTED_TERRAIN_SUITE_DIGEST
+                or self.split != "train"
                 or self.canonical_probability != 0.05
                 or self.placement_probability != 0.20
                 or self.terrain_probability != 0.75
@@ -140,11 +151,16 @@ class EnvironmentSpec:
         )
 
     @classmethod
-    def terrain_fixed(cls, split: str) -> "EnvironmentSpec":
+    def terrain_fixed(
+        cls,
+        split: str,
+        *,
+        suite_digest: str = ACCEPTED_TERRAIN_SUITE_DIGEST,
+    ) -> "EnvironmentSpec":
         return cls(
             mode="terrain_fixed",
             family=TERRAIN_FAMILY,
-            suite_digest=ACCEPTED_TERRAIN_SUITE_DIGEST,
+            suite_digest=suite_digest,
             placement_suite_digest=ACCEPTED_SUITE_DIGEST,
             split=split,
         )
@@ -239,10 +255,14 @@ class TerrainSuite:
             path, placement_path
         )
         if (
-            payload["digest"] != ACCEPTED_TERRAIN_SUITE_DIGEST
+            payload["digest"]
+            not in (
+                ACCEPTED_TERRAIN_SUITE_DIGEST,
+                MM06_COMPARISON_TERRAIN_SUITE_DIGEST,
+            )
             or placement_payload["digest"] != ACCEPTED_SUITE_DIGEST
         ):
-            raise ValueError("suite files are not the accepted Step 2/Step 1 pair")
+            raise ValueError("suite files are not a frozen terrain/placement pair")
         return cls(
             path,
             placement_path,

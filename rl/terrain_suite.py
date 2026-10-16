@@ -698,11 +698,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--placement-suite", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    parser.add_argument(
+        "--split-size",
+        type=int,
+        help="override every split size (multiple of 12; useful for bounded banks)",
+    )
     parser.add_argument("--render-review", action="store_true")
     args = parser.parse_args(argv)
     placement_payload, placements = load_placement_suite(args.placement_suite)
     payload, witnesses, audit = generate_suite(
-        placement_payload, placements, seed=args.seed
+        placement_payload,
+        placements,
+        seed=args.seed,
+        sizes=None
+        if args.split_size is None
+        else {split: args.split_size for split in SPLITS},
     )
     output = save_proposal(args.output, payload, witnesses, audit)
     if args.render_review:

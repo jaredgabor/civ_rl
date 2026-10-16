@@ -501,7 +501,9 @@ def evaluate_cases(
             raise ValueError("terrain evaluation requires a terrain suite")
         if historical:
             raise ValueError("historical observation v2 cannot evaluate terrain")
-        environment = EnvironmentSpec.terrain_fixed(split)
+        environment = EnvironmentSpec.terrain_fixed(
+            split, suite_digest=terrain_suite.digest
+        )
     elif historical:
         environment = EnvironmentSpec.from_dict(
             {

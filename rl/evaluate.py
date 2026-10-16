@@ -539,6 +539,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--reward-preset", choices=REWARD_PRESETS)
     parser.add_argument("--experiment-root", type=Path)
+    parser.add_argument("--experiment-max-actions", type=int, default=3_000_000)
+    parser.add_argument("--experiment-max-seconds", type=float, default=7_200.0)
     args = parser.parse_args(argv)
     try:
         if args.render and args.output is None:
@@ -547,7 +549,11 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--experiment-root requires --output")
         budget = None
         if args.experiment_root is not None:
-            budget = ExperimentBudget(args.experiment_root)
+            budget = ExperimentBudget(
+                args.experiment_root,
+                max_actions=args.experiment_max_actions,
+                max_seconds=args.experiment_max_seconds,
+            )
             budget._name(args.output)
             if budget.summary()["remaining_seconds"] <= 0:
                 raise ValueError("the shared experiment wall-time cap is exhausted")
