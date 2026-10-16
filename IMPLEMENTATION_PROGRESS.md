@@ -151,10 +151,8 @@ approved implementation sequence is defined in
 | Model-migration ticket | Status | Validation | Decision or note |
 | --- | --- | --- | --- |
 | MM01 | Complete; review required | Contract values checked against current observation, action, map geometry, movement, entity capacities, PPO, and benchmark constraints. Full RL-enabled suite, Ruff lint/format, and diff checks passed. | Frozen for review: 42-feature descriptors, seven-int lossless keys, canonical ordering, 256-slot candidate Dict, candidate-scorer metadata/architecture, explicit state-input limitations, and a controlled four-lineage benchmark. No code or training changed. See `MODEL_MIGRATION_MM01_CONTRACT_REVIEW.md`. |
+| MM02 | Complete | Focused candidate/action/codec tests: 46 passed; full RL-enabled suite: 281 passed; Ruff lint/format and diff checks passed. | Added versioned lossless typed-action keys, exact 42-value observable descriptors, canonical ordering/deduplication, immutable decision snapshots and digests, legacy legal-set equivalence, and larger-roster adapter coverage. Legal discovery remains the only source of candidates; engine gameplay and replay contracts are unchanged. |
 
-Current blocker: MM01 contract review. MM02 must not begin before the user
-accepts or revises the descriptor, key, capacity, architecture, and benchmark
-contracts.
+Current blockers: None.
 
-Next work: Review `MODEL_MIGRATION_MM01_CONTRACT_REVIEW.md`; after approval,
-implement MM02 without changing gameplay.
+Next work: MM03 candidate-index environment and cached decision lifecycle.

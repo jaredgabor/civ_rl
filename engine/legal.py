@@ -43,8 +43,9 @@ def attack_actions_for_unit(state: GameState, unit_id: int) -> tuple[Action, ...
 def legal_actions(state: GameState) -> tuple[Action, ...]:
     """Stable unit-ID/neighbor/city-ID ordering; EndTurn is always last.
 
-    This list is not an RL action catalog. A future wrapper must map a fixed
-    catalog to a mask, rather than using changing indices from this tuple.
+    This list is not a persistent action catalog. A wrapper may construct a
+    state-local candidate list from it, but an index is meaningful only with
+    the exact list identity for that decision.
     """
     if state.outcome is not None or state.active_owner != Owner.ATTACKER:
         return ()
