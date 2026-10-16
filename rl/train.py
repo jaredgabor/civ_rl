@@ -21,6 +21,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.logger import configure
 from stable_baselines3.common.vec_env import DummyVecEnv
 
+from rl import fixed_opening
 from rl.baselines import ModelPolicy, cpu_threads
 from rl.candidates import DEFAULT_CANDIDATE_CAPACITY, action_from_key
 from rl.config import REWARD_PRESETS, AgentConfig, validate_seed
@@ -148,6 +149,7 @@ def _resume_parent(
     validation_case_digests: dict | None = None,
     model_family: str = LEGACY_MLP,
     candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
+    fixed_opening_diagnostic: bool = False,
 ) -> tuple[dict, tuple]:
     if checkpoint.name != "latest.zip" or not checkpoint.is_file():
         raise ValueError("resume from a completed run's latest.zip checkpoint")
@@ -157,6 +159,8 @@ def _resume_parent(
         raise ValueError("parent training run must be complete")
     if (
         parent.get("seed") != seed
+        or parent.get("fixed_opening_protocol")
+        != (fixed_opening.PROTOCOL if fixed_opening_diagnostic else None)
         or parent.get("contract_versions")
         != model_contract_versions(
             model_family, observation_version=environment.observation_version
@@ -218,6 +222,7 @@ class TrainingMonitor(BaseCallback):
         started: float,
         model_family: str = LEGACY_MLP,
         candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
+        fixed_opening_diagnostic: bool = False,
     ) -> None:
         super().__init__()
         self.config = config
@@ -233,6 +238,9 @@ class TrainingMonitor(BaseCallback):
         self.started = started
         self.model_family = model_family
         self.candidate_capacity = candidate_capacity
+        self.fixed_opening_diagnostic = fixed_opening_diagnostic
+        self.validation_history = []
+        self.stopped_for_success = False
         self.next_eval = eval_every
         self.evaluations = 0
         self.evaluation_seconds = 0.0
@@ -392,6 +400,28 @@ class TrainingMonitor(BaseCallback):
                 "stochastic_capture_rate",
                 "earlier_capture_turn",
             ]
+            if self.fixed_opening_diagnostic:
+                score = fixed_opening.score(stochastic.summary)
+                criteria = fixed_opening.SELECTION
+                self.stopped_for_success = fixed_opening.record_validation(
+                    self.validation_history,
+                    step,
+                    deterministic_captures,
+                    stochastic.summary["captures"],
+                )
+                _write_json(
+                    self.directory / "learning_gate.json",
+                    {
+                        "history": self.validation_history,
+                        "passed": self.stopped_for_success,
+                    },
+                )
+                _write_json(
+                    parent / "attack_probes.json",
+                    fixed_opening.attack_probes(
+                        self.model, self.config, self.candidate_capacity
+                    ),
+                )
         if self.best_score is None or score > self.best_score:
             self.best_score = score
             self.model.save(self.directory / "checkpoints" / "selected.zip")
@@ -582,7 +612,7 @@ class TrainingMonitor(BaseCallback):
         ):
             self.stopped_for_time = True
             return False
-        return True
+        return not self.stopped_for_success
 
 
 def train(
@@ -605,9 +635,19 @@ def train(
     validation_terrain_suite_path: str | Path | None = None,
     model_family: str = LEGACY_MLP,
     candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
+    fixed_opening_diagnostic: bool = False,
 ) -> TrainingResult:
     """Train one labeled segment; preserve its checkpoints and budget charge."""
     validate_seed(seed)
+    if fixed_opening_diagnostic and (
+        model_family != CANDIDATE_SCORER
+        or environment != EnvironmentSpec()
+        or validation_seeds != fixed_opening.VALIDATION_SEEDS
+        or config.reward_preset != "turn-damage-v2"
+    ):
+        raise ValueError(
+            "MM06B requires the canonical scorer, reward v2, and frozen seeds"
+        )
     model_contract_versions(
         model_family, observation_version=environment.observation_version
     )
@@ -698,8 +738,13 @@ def train(
             validation_case_digests=validation_case_digests,
             model_family=model_family,
             candidate_capacity=candidate_capacity,
+            fixed_opening_diagnostic=fixed_opening_diagnostic,
         )
         start_timesteps = parent_manifest["result"]["cumulative_timesteps"]
+        if fixed_opening_diagnostic and parent_manifest.get("stopped_for_success"):
+            raise ValueError(
+                "MM06B learning gate already passed; evaluate the selected checkpoint"
+            )
     segment_seed = (
         seed
         if checkpoint is None
@@ -724,6 +769,8 @@ def train(
         max_seconds = (
             min(max_seconds, remaining_seconds) if max_seconds else remaining_seconds
         )
+        if fixed_opening_diagnostic:
+            max_seconds = max(0.001, max_seconds - 120)
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "checkpoints").mkdir()
     (directory / "validation").mkdir()
@@ -736,6 +783,9 @@ def train(
         "start_timesteps": start_timesteps,
         "requested_timesteps": total_timesteps,
         "stage": stage,
+        "fixed_opening_protocol": fixed_opening.PROTOCOL
+        if fixed_opening_diagnostic
+        else None,
         "experiment_root": None if budget is None else str(budget.root),
         "parent_checkpoint": None if checkpoint is None else str(checkpoint),
         "parent_checkpoint_sha256": None
@@ -776,7 +826,13 @@ def train(
         else "open-siege-placements-v1",
         "scenario_version": 1,
         "checkpoint_selection": (
-            ["deterministic_capture", "stochastic_capture_rate", "earlier_capture_turn"]
+            fixed_opening.SELECTION
+            if fixed_opening_diagnostic
+            else [
+                "deterministic_capture",
+                "stochastic_capture_rate",
+                "earlier_capture_turn",
+            ]
             if suite is None
             else [
                 "canonical_retention_gate",
@@ -860,10 +916,15 @@ def train(
                 started=started,
                 model_family=model_family,
                 candidate_capacity=candidate_capacity,
+                fixed_opening_diagnostic=fixed_opening_diagnostic,
             )
             monitor.init_callback(model)
             monitor.next_eval = start_timesteps + eval_every
             if checkpoint is not None:
+                if fixed_opening_diagnostic:
+                    monitor.validation_history = json.loads(
+                        (checkpoint.parent.parent / "learning_gate.json").read_text()
+                    )["history"]
                 monitor.best_score = inherited_score
                 shutil.copy2(
                     checkpoint.parent / "selected.zip",
@@ -914,6 +975,7 @@ def train(
                 monitor.stopped_for_time,
             )
             manifest["status"] = "complete"
+            manifest["stopped_for_success"] = monitor.stopped_for_success
             manifest["result"] = result.to_dict()
             _write_json(directory / "manifest.json", manifest)
             if budget is not None:
@@ -950,6 +1012,7 @@ def train(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Train masked PPO on initial-siege")
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--fixed-opening-diagnostic", action="store_true")
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--eval-every", type=int, default=25_000)
@@ -983,6 +1046,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = train(
             seed=args.seed,
+            fixed_opening_diagnostic=args.fixed_opening_diagnostic,
+            validation_seeds=fixed_opening.VALIDATION_SEEDS
+            if args.fixed_opening_diagnostic
+            else SEED_BANKS["validation"],
             total_timesteps=args.steps,
             directory=args.output,
             eval_every=args.eval_every,
