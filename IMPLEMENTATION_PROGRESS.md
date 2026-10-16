@@ -142,3 +142,19 @@ consumed. They may be reported but not reused for model selection or tuning.
 Next work: Review `STEP2_TERRAIN_RESULTS_AND_HANDOFF.md`. If continuing Step 2,
 plan a newly banked open-to-single-terrain-to-mixed curriculum experiment.
 Do not add a defender until terrain and open-map behavior are reliable.
+
+Model-migration planning (2026-10-15): The user chose to test a dynamic shared
+state–action scorer before curriculum, reward, speedup, or defender work. The
+approved implementation sequence is defined in
+`MODEL_MIGRATION_IMPLEMENTATION_PLAN.md`; ticket progress follows.
+
+| Model-migration ticket | Status | Validation | Decision or note |
+| --- | --- | --- | --- |
+| MM01 | Complete; review required | Contract values checked against current observation, action, map geometry, movement, entity capacities, PPO, and benchmark constraints. Full RL-enabled suite, Ruff lint/format, and diff checks passed. | Frozen for review: 42-feature descriptors, seven-int lossless keys, canonical ordering, 256-slot candidate Dict, candidate-scorer metadata/architecture, explicit state-input limitations, and a controlled four-lineage benchmark. No code or training changed. See `MODEL_MIGRATION_MM01_CONTRACT_REVIEW.md`. |
+
+Current blocker: MM01 contract review. MM02 must not begin before the user
+accepts or revises the descriptor, key, capacity, architecture, and benchmark
+contracts.
+
+Next work: Review `MODEL_MIGRATION_MM01_CONTRACT_REVIEW.md`; after approval,
+implement MM02 without changing gameplay.
