@@ -152,7 +152,8 @@ approved implementation sequence is defined in
 | --- | --- | --- | --- |
 | MM01 | Complete; review required | Contract values checked against current observation, action, map geometry, movement, entity capacities, PPO, and benchmark constraints. Full RL-enabled suite, Ruff lint/format, and diff checks passed. | Frozen for review: 42-feature descriptors, seven-int lossless keys, canonical ordering, 256-slot candidate Dict, candidate-scorer metadata/architecture, explicit state-input limitations, and a controlled four-lineage benchmark. No code or training changed. See `MODEL_MIGRATION_MM01_CONTRACT_REVIEW.md`. |
 | MM02 | Complete | Focused candidate/action/codec tests: 46 passed; full RL-enabled suite: 281 passed; Ruff lint/format and diff checks passed. | Added versioned lossless typed-action keys, exact 42-value observable descriptors, canonical ordering/deduplication, immutable decision snapshots and digests, legacy legal-set equivalence, and larger-roster adapter coverage. Legal discovery remains the only source of candidates; engine gameplay and replay contracts are unchanged. |
+| MM03 | Complete | Focused candidate/environment regression tests: 36 passed; full RL-enabled suite: 287 passed; Ruff lint/format and diff checks passed. | Added a configurable candidate-index Gym Dict environment with cached immutable lists, fresh padded observations/masks, checked stale-digest selection, explicit overflow, mutation-safe invalid handling, terminal empty lists, typed transition equivalence to the legacy wrapper, and vector auto-reset terminal metadata. |
 
 Current blockers: None.
 
-Next work: MM03 candidate-index environment and cached decision lifecycle.
+Next work: MM04 shared scorer and MaskablePPO integration.
