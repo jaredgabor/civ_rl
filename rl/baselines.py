@@ -1,5 +1,6 @@
 """Reference policies and CPU randomness isolation; no Civ-RL training here."""
 
+import hashlib
 import json
 import random
 from contextlib import contextmanager
@@ -12,9 +13,20 @@ from sb3_contrib import MaskablePPO
 
 from engine.traces import INITIAL_VICTORY_TRACE
 from rl.actions import encode_action, normalize_action_id
+from rl.candidates import DEFAULT_CANDIDATE_CAPACITY, action_key
 from rl.config import AgentConfig, contract_versions, validate_seed
-from rl.env import CivSiegeEnv
 from rl.environment_spec import EnvironmentSpec
+from rl.model import (
+    CANDIDATE_SCORER,
+    LEGACY_MLP,
+    make_environment,
+    make_model,
+    model_contract_versions,
+    model_identity_from_manifest,
+    model_metadata,
+)
+
+Observation = np.ndarray | dict[str, np.ndarray]
 
 
 @contextmanager
@@ -53,7 +65,7 @@ class Policy(Protocol):
 
     def choose(
         self,
-        observation: np.ndarray,
+        observation: Observation,
         mask: np.ndarray,
         *,
         step: int,
@@ -68,7 +80,16 @@ class ScriptedPolicy:
     def choose(self, observation, mask, *, step, deterministic, rng) -> int:
         if step >= len(INITIAL_VICTORY_TRACE.actions):
             raise RuntimeError("winning script exhausted without capture")
-        return encode_action(INITIAL_VICTORY_TRACE.actions[step])
+        action = INITIAL_VICTORY_TRACE.actions[step]
+        if isinstance(observation, dict):
+            key = np.asarray(action_key(action), dtype=np.int32)
+            rows = np.flatnonzero(
+                np.all(observation["candidate_keys"] == key, axis=1) & mask
+            )
+            if len(rows) != 1:
+                raise RuntimeError("scripted action is absent from candidate list")
+            return int(rows[0])
+        return encode_action(action)
 
 
 class RandomLegalPolicy:
@@ -86,34 +107,37 @@ class RandomLegalPolicy:
 class UntrainedPolicy:
     """Fresh MaskablePPO network; evaluation never calls learn()."""
 
-    def __init__(self, *, seed: int = 0, config: AgentConfig = AgentConfig()) -> None:
+    def __init__(
+        self,
+        *,
+        seed: int = 0,
+        config: AgentConfig = AgentConfig(),
+        model_family: str = LEGACY_MLP,
+        candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
+    ) -> None:
         validate_seed(seed)
-        self.label = f"untrained-seed-{seed}"
+        self.label = (
+            f"untrained-seed-{seed}"
+            if model_family == LEGACY_MLP
+            else f"untrained-{model_family}-seed-{seed}"
+        )
         self.config = config
+        self.model_family = model_family
+        self.candidate_capacity = candidate_capacity
+        self.checkpoint_identity = None
         with preserve_random_state(), cpu_threads(config.torch_threads):
-            env = CivSiegeEnv(config=config)
+            env = make_environment(
+                model_family,
+                config=config,
+                candidate_capacity=candidate_capacity,
+            )
             try:
-                self.model = MaskablePPO(
-                    "MlpPolicy",
+                self.model = make_model(
+                    model_family,
                     env,
-                    device="cpu",
+                    config=config,
                     seed=seed,
-                    learning_rate=config.learning_rate,
-                    n_steps=config.n_steps,
-                    batch_size=config.batch_size,
-                    n_epochs=config.n_epochs,
-                    gamma=config.gamma,
-                    gae_lambda=config.gae_lambda,
-                    clip_range=config.clip_range,
-                    ent_coef=config.ent_coef,
-                    vf_coef=config.vf_coef,
-                    max_grad_norm=config.max_grad_norm,
-                    policy_kwargs={
-                        "net_arch": {
-                            "pi": list(config.hidden_sizes),
-                            "vf": list(config.hidden_sizes),
-                        }
-                    },
+                    candidate_capacity=candidate_capacity,
                 )
             finally:
                 env.close()
@@ -124,7 +148,12 @@ class UntrainedPolicy:
             action_masks=mask,
             deterministic=deterministic,
         )
-        return normalize_action_id(np.asarray(action).item())
+        value = np.asarray(action).item()
+        return (
+            int(value)
+            if self.model_family == CANDIDATE_SCORER
+            else normalize_action_id(value)
+        )
 
 
 class ModelPolicy:
@@ -137,23 +166,33 @@ class ModelPolicy:
         label: str,
         config: AgentConfig,
         environment: EnvironmentSpec = EnvironmentSpec(),
+        model_family: str = LEGACY_MLP,
+        candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
+        checkpoint_identity: str | None = None,
     ):
         self.model, self.label, self.config = model, label, config
         self.environment = environment
+        self.model_family = model_family
+        self.candidate_capacity = candidate_capacity
+        self.checkpoint_identity = checkpoint_identity
 
     @classmethod
     def load(cls, checkpoint: str | Path) -> "ModelPolicy":
         checkpoint = Path(checkpoint)
         manifest = json.loads((checkpoint.parent.parent / "manifest.json").read_text())
+        model_family, candidate_capacity = model_identity_from_manifest(manifest)
         contracts = manifest.get("contract_versions")
-        if (
-            type(contracts) is not dict
-            or contracts.get("observation") not in (2, 3)
-            or any(
-                contracts.get(name) != value
-                for name, value in (("config", 2), ("action", 1), ("reward", 2))
+        if type(contracts) is not dict:
+            raise ValueError("checkpoint contract versions are unsupported")
+        try:
+            initial_expected = (
+                model_contract_versions(model_family)
+                if model_family == CANDIDATE_SCORER
+                else contract_versions(observation_version=contracts["observation"])
             )
-        ):
+        except (KeyError, ValueError) as exc:
+            raise ValueError("checkpoint contract versions are unsupported") from exc
+        if contracts != initial_expected:
             raise ValueError("checkpoint contract versions are unsupported")
         if "environment_spec" in manifest:
             environment = EnvironmentSpec.from_dict(manifest["environment_spec"])
@@ -170,8 +209,8 @@ class ModelPolicy:
             )
         else:
             raise ValueError("checkpoint manifest lacks environment specification")
-        expected_contracts = contract_versions(
-            observation_version=environment.observation_version
+        expected_contracts = model_contract_versions(
+            model_family, observation_version=environment.observation_version
         )
         if manifest["contract_versions"] != expected_contracts:
             raise ValueError(
@@ -193,13 +232,28 @@ class ModelPolicy:
             if environment.observation_version == 2
             else EnvironmentSpec()
         )
-        probe = CivSiegeEnv(config=config, environment=probe_environment)
+        probe = make_environment(
+            model_family,
+            config=config,
+            environment=probe_environment,
+            candidate_capacity=candidate_capacity,
+        )
         try:
             if (
                 model.observation_space != probe.observation_space
                 or model.action_space != probe.action_space
             ):
                 raise ValueError("checkpoint observation/action spaces do not match")
+            metadata = manifest.get("model")
+            if metadata is not None:
+                actual = model_metadata(
+                    model_family,
+                    candidate_capacity=candidate_capacity,
+                    model=model,
+                    hidden_sizes=config.hidden_sizes,
+                )
+                if metadata.get("parameter_count") != actual["parameter_count"]:
+                    raise ValueError("checkpoint parameter count differs from manifest")
         finally:
             probe.close()
         return cls(
@@ -207,10 +261,18 @@ class ModelPolicy:
             label=f"checkpoint-seed-{manifest['seed']}",
             config=config,
             environment=environment,
+            model_family=model_family,
+            candidate_capacity=candidate_capacity,
+            checkpoint_identity=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
         )
 
     def choose(self, observation, mask, *, step, deterministic, rng) -> int:
         action, _ = self.model.predict(
             observation, action_masks=mask, deterministic=deterministic
         )
-        return normalize_action_id(np.asarray(action).item())
+        value = np.asarray(action).item()
+        return (
+            int(value)
+            if self.model_family == CANDIDATE_SCORER
+            else normalize_action_id(value)
+        )

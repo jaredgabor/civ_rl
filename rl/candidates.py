@@ -151,6 +151,30 @@ def action_from_key(key: object) -> Action:
     return action
 
 
+def audit_candidate_steps(record, steps: object) -> None:
+    """Rebuild saved decision lists using only an engine replay and sidecar rows."""
+    if not isinstance(steps, list) or len(steps) != len(record.actions):
+        raise ValueError("candidate sidecar step count differs from replay")
+    game = Game(record.scenario, seed=record.seed)
+    for index, (saved, action) in enumerate(zip(steps, record.actions)):
+        decision = build_candidate_snapshot(
+            game,
+            episode_identity=saved["candidate_episode_identity"],
+            action_count=index,
+        )
+        candidate_index = saved["candidate_index"]
+        if (
+            decision.decision_digest != saved["candidate_list_digest"]
+            or decision.candidate_count != saved["candidate_count"]
+            or list(decision.action_keys[candidate_index]) != saved["typed_action_key"]
+            or decision.actions[candidate_index] != action
+        ):
+            raise ValueError(f"candidate sidecar mapping differs at step {index}")
+        game.apply(action)
+    if game.snapshot() != record.final_snapshot:
+        raise ValueError("candidate sidecar replay ended in a different state")
+
+
 def _relative_owner(owner: Owner, active_owner: Owner) -> tuple[float, float]:
     return (float(owner == active_owner), float(owner != active_owner))
 

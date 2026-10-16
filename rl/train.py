@@ -22,11 +22,28 @@ from stable_baselines3.common.logger import configure
 from stable_baselines3.common.vec_env import DummyVecEnv
 
 from rl.baselines import ModelPolicy, cpu_threads
-from rl.config import REWARD_PRESETS, AgentConfig, contract_versions, validate_seed
-from rl.env import CivSiegeEnv
+from rl.candidates import DEFAULT_CANDIDATE_CAPACITY, action_from_key
+from rl.config import REWARD_PRESETS, AgentConfig, validate_seed
 from rl.environment_spec import EnvironmentSpec, PlacementSuite, TerrainSuite
-from rl.evaluate import SEED_BANKS, action_kind, evaluate, save_report, selection_score
+from rl.evaluate import (
+    SEED_BANKS,
+    action_kind,
+    evaluate,
+    save_report,
+    selection_score,
+    typed_action_kind,
+)
 from rl.experiment import ExperimentBudget
+from rl.model import (
+    CANDIDATE_SCORER,
+    LEGACY_MLP,
+    MODEL_FAMILIES,
+    make_environment,
+    make_model,
+    model_contract_versions,
+    model_identity_from_manifest,
+    model_metadata,
+)
 from rl.placement_evaluate import (
     build_cases,
     cases_digest,
@@ -129,16 +146,23 @@ def _resume_parent(
     validation_seeds: tuple[int, ...],
     environment: EnvironmentSpec = EnvironmentSpec(),
     validation_case_digests: dict | None = None,
+    model_family: str = LEGACY_MLP,
+    candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
 ) -> tuple[dict, tuple]:
     if checkpoint.name != "latest.zip" or not checkpoint.is_file():
         raise ValueError("resume from a completed run's latest.zip checkpoint")
     parent = json.loads((checkpoint.parent.parent / "manifest.json").read_text())
+    parent_family, parent_capacity = model_identity_from_manifest(parent)
     if parent.get("status") != "complete":
         raise ValueError("parent training run must be complete")
     if (
         parent.get("seed") != seed
         or parent.get("contract_versions")
-        != contract_versions(observation_version=environment.observation_version)
+        != model_contract_versions(
+            model_family, observation_version=environment.observation_version
+        )
+        or parent_family != model_family
+        or (model_family == CANDIDATE_SCORER and parent_capacity != candidate_capacity)
         or AgentConfig.from_dict(parent["config"]) != config
         or tuple(parent.get("validation_seeds", ())) != validation_seeds
         or EnvironmentSpec.from_dict(
@@ -191,6 +215,8 @@ class TrainingMonitor(BaseCallback):
         terrain_suite: TerrainSuite | None = None,
         max_seconds: float | None,
         started: float,
+        model_family: str = LEGACY_MLP,
+        candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
     ) -> None:
         super().__init__()
         self.config = config
@@ -203,6 +229,8 @@ class TrainingMonitor(BaseCallback):
         self.terrain_suite = terrain_suite
         self.max_seconds = max_seconds
         self.started = started
+        self.model_family = model_family
+        self.candidate_capacity = candidate_capacity
         self.next_eval = eval_every
         self.evaluations = 0
         self.evaluation_seconds = 0.0
@@ -264,11 +292,19 @@ class TrainingMonitor(BaseCallback):
         step = self.model.num_timesteps
         if step > 0:
             self.model.save(self.directory / "checkpoints" / "latest.zip")
+        checkpoint = (
+            self.directory
+            / "checkpoints"
+            / ("latest.zip" if step > 0 else "initial.zip")
+        )
         policy = ModelPolicy(
             self.model,
             label=f"checkpoint-seed-{self.seed}",
             config=self.config,
             environment=self.environment,
+            model_family=self.model_family,
+            candidate_capacity=self.candidate_capacity,
+            checkpoint_identity=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
         )
         parent = self.directory / "validation" / f"step-{step:09d}"
         if self.environment.mode == "terrain_train_pool":
@@ -410,7 +446,12 @@ class TrainingMonitor(BaseCallback):
             row["discounted_task"] += weight * info["task_reward"]
             row["discounted_shaping"] += weight * info["shaping_reward"]
             row["discounted_total"] += weight * float(reward)
-            row["action_counts"][action_kind(info["action_id"])] += 1
+            kind = (
+                typed_action_kind(action_from_key(info["selected_action_key"]))
+                if info.get("selected_action_key") is not None
+                else action_kind(info["action_id"])
+            )
+            row["action_counts"][kind] += 1
             row["reached_zero_hp"] |= bool(info["city_active"] and info["city_hp"] == 0)
             if done:
                 if not info["outcome"]:
@@ -508,6 +549,22 @@ class TrainingMonitor(BaseCallback):
                 np.mean([x[6] for x in self.recent]),
             )
         self.logger.record("civ/invalid_actions", self.invalid_actions)
+        action_masks = self.locals.get("action_masks")
+        if action_masks is not None:
+            counts = np.asarray(action_masks, dtype=np.float64).sum(axis=1)
+            self.logger.record("civ/legal_candidates_mean", float(counts.mean()))
+            obs_tensor = self.locals.get("obs_tensor")
+            if obs_tensor is not None:
+                with torch.no_grad():
+                    distribution = self.model.policy.get_distribution(
+                        obs_tensor, action_masks=action_masks
+                    )
+                    entropy = distribution.entropy().detach().cpu().numpy()
+                denominator = np.log(np.maximum(counts, 2))
+                normalized = np.where(counts > 1, entropy / denominator, 0.0)
+                self.logger.record(
+                    "civ/normalized_legal_entropy", float(normalized.mean())
+                )
         if (
             self.max_seconds is not None
             and self.model._n_updates > 0
@@ -535,9 +592,16 @@ def train(
     environment: EnvironmentSpec = EnvironmentSpec(),
     suite_path: str | Path | None = None,
     terrain_suite_path: str | Path | None = None,
+    model_family: str = LEGACY_MLP,
+    candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
 ) -> TrainingResult:
     """Train one labeled segment; preserve its checkpoints and budget charge."""
     validate_seed(seed)
+    model_contract_versions(
+        model_family, observation_version=environment.observation_version
+    )
+    if type(candidate_capacity) is not int or candidate_capacity <= 0:
+        raise ValueError("candidate capacity must be a positive integer")
     validate_seed(seed + config.n_envs - 1)
     if type(total_timesteps) is not int or total_timesteps <= 0:
         raise ValueError("total_timesteps must be a positive integer")
@@ -610,6 +674,8 @@ def train(
             validation_seeds=validation_seeds,
             environment=environment,
             validation_case_digests=validation_case_digests,
+            model_family=model_family,
+            candidate_capacity=candidate_capacity,
         )
         start_timesteps = parent_manifest["result"]["cumulative_timesteps"]
     segment_seed = (
@@ -667,8 +733,13 @@ def train(
         "validation_case_digests": validation_case_digests,
         "config": config.to_dict(),
         "reward_parameters": reward_parameters(config),
-        "contract_versions": contract_versions(
-            observation_version=environment.observation_version
+        "contract_versions": model_contract_versions(
+            model_family, observation_version=environment.observation_version
+        ),
+        "model": model_metadata(
+            model_family,
+            candidate_capacity=candidate_capacity,
+            hidden_sizes=config.hidden_sizes,
         ),
         "scenario": "initial-siege"
         if suite is None
@@ -710,37 +781,24 @@ def train(
         with cpu_threads(config.torch_threads):
             vec = DummyVecEnv(
                 [
-                    lambda: CivSiegeEnv(
+                    lambda: make_environment(
+                        model_family,
                         config=config,
                         environment=environment,
                         suite=suite,
                         terrain_suite=terrain_suite,
+                        candidate_capacity=candidate_capacity,
                     )
                     for _ in range(config.n_envs)
                 ]
             )
             if checkpoint is None:
-                model = MaskablePPO(
-                    "MlpPolicy",
+                model = make_model(
+                    model_family,
                     vec,
-                    device="cpu",
+                    config=config,
                     seed=segment_seed,
-                    learning_rate=config.learning_rate,
-                    n_steps=config.n_steps,
-                    batch_size=config.batch_size,
-                    n_epochs=config.n_epochs,
-                    gamma=config.gamma,
-                    gae_lambda=config.gae_lambda,
-                    clip_range=config.clip_range,
-                    ent_coef=config.ent_coef,
-                    vf_coef=config.vf_coef,
-                    max_grad_norm=config.max_grad_norm,
-                    policy_kwargs={
-                        "net_arch": {
-                            "pi": list(config.hidden_sizes),
-                            "vf": list(config.hidden_sizes),
-                        }
-                    },
+                    candidate_capacity=candidate_capacity,
                 )
             else:
                 model = MaskablePPO.load(
@@ -750,6 +808,13 @@ def train(
                     raise ValueError(
                         "resume checkpoint step count differs from manifest"
                     )
+            manifest["model"] = model_metadata(
+                model_family,
+                candidate_capacity=candidate_capacity,
+                model=model,
+                hidden_sizes=config.hidden_sizes,
+            )
+            _write_json(directory / "manifest.json", manifest)
             starting_updates = model._n_updates
             model.set_logger(configure(str(directory / "logs"), ["csv", "tensorboard"]))
             model.save(directory / "checkpoints" / "initial.zip")
@@ -764,6 +829,8 @@ def train(
                 terrain_suite=terrain_suite,
                 max_seconds=max_seconds,
                 started=started,
+                model_family=model_family,
+                candidate_capacity=candidate_capacity,
             )
             monitor.init_callback(model)
             monitor.next_eval = start_timesteps + eval_every
@@ -871,6 +938,10 @@ def main(argv: list[str] | None = None) -> int:
         help="accepted Step 2 suite; requires --suite and enables terrain training",
     )
     parser.add_argument("--stage", default="standalone")
+    parser.add_argument("--model-family", choices=MODEL_FAMILIES, default=LEGACY_MLP)
+    parser.add_argument(
+        "--candidate-capacity", type=int, default=DEFAULT_CANDIDATE_CAPACITY
+    )
     parser.add_argument(
         "--reward-preset", choices=REWARD_PRESETS, default="turn-damage-v2"
     )
@@ -895,6 +966,8 @@ def main(argv: list[str] | None = None) -> int:
             else EnvironmentSpec(),
             suite_path=args.suite,
             terrain_suite_path=args.terrain_suite,
+            model_family=args.model_family,
+            candidate_capacity=args.candidate_capacity,
         )
         print(json.dumps(result.to_dict(), indent=2, allow_nan=False))
         return 0

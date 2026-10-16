@@ -139,8 +139,14 @@ class CandidateCivSiegeEnv(CivSiegeEnv):
             candidate_capacity=self.candidate_capacity,
             candidate_count=current.candidate_count,
             decision_digest=current.decision_digest,
+            descriptor_version=DESCRIPTOR_VERSION,
+            action_key_version=ACTION_KEY_VERSION,
+            candidate_order_version=CANDIDATE_ORDER_VERSION,
             selected_candidate_index=selected_index,
             selected_action_key=selected_key,
+            selected_candidate_count=None
+            if decision is None
+            else decision.candidate_count,
             selected_decision_digest=None
             if decision is None
             else decision.decision_digest,

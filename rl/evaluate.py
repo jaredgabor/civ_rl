@@ -19,6 +19,7 @@ from engine.actions import EndTurn, MeleeAttack, Move, RangedAttack
 from engine.game import Game
 from engine.traces import INITIAL_VICTORY_TRACE
 from engine.types import Outcome
+from replay.codec import encode_action as encode_typed_action
 from replay.record import ReplayPlayer, ReplayRecord, record_game
 from rl.actions import decode_action, normalize_action_id
 from rl.baselines import (
@@ -31,9 +32,18 @@ from rl.baselines import (
     preserve_random_state,
     seed_sampling,
 )
-from rl.config import REWARD_PRESETS, AgentConfig, contract_versions, validate_seed
-from rl.env import MAX_LEGAL_ACTIONS, CivSiegeEnv
+from rl.candidate_env import CandidateCivSiegeEnv
+from rl.candidates import DEFAULT_CANDIDATE_CAPACITY, audit_candidate_steps
+from rl.config import REWARD_PRESETS, AgentConfig, validate_seed
+from rl.env import MAX_LEGAL_ACTIONS
 from rl.experiment import ExperimentBudget
+from rl.model import (
+    CANDIDATE_SCORER,
+    LEGACY_MLP,
+    MODEL_FAMILIES,
+    make_environment,
+    model_contract_versions,
+)
 from rl.rewards import reward_parameters
 
 SEED_BANKS = {
@@ -69,12 +79,16 @@ class EpisodeMetrics:
 
 
 def action_kind(action_id: int) -> str:
+    return typed_action_kind(decode_action(action_id))
+
+
+def typed_action_kind(action) -> str:
     return {
         Move: "move",
         MeleeAttack: "melee",
         RangedAttack: "ranged",
         EndTurn: "end_turn",
-    }[type(decode_action(action_id))]
+    }[type(action)]
 
 
 def wilson_interval(successes: int, episodes: int) -> tuple[float, float]:
@@ -111,6 +125,8 @@ class EvaluationReport:
     elapsed_seconds: float
     replays: dict[str, ReplayRecord]
     sidecars: dict[str, dict]
+    model_family: str = LEGACY_MLP
+    candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY
 
     @property
     def summary(self) -> dict:
@@ -178,8 +194,12 @@ class EvaluationReport:
 
     def to_dict(self) -> dict:
         return {
-            "evaluation_version": 2,
-            "contract_versions": contract_versions(),
+            "evaluation_version": 3 if self.model_family == CANDIDATE_SCORER else 2,
+            "contract_versions": model_contract_versions(self.model_family),
+            "model_family": self.model_family,
+            "candidate_capacity": self.candidate_capacity
+            if self.model_family == CANDIDATE_SCORER
+            else None,
             "seed_bank_version": SEED_BANK_VERSION,
             "config": self.config.to_dict(),
             "reward_parameters": reward_parameters(self.config),
@@ -226,6 +246,8 @@ def evaluate(
     deterministic: bool = False,
     config: AgentConfig = AgentConfig(),
     engine_seed: int = 0,
+    model_family: str | None = None,
+    candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
 ) -> EvaluationReport:
     """Evaluate on a private environment, restoring caller RNGs even on error."""
     validate_seed(engine_seed)
@@ -237,9 +259,21 @@ def evaluate(
         raise ValueError("use one deterministic rollout on this fixed scenario")
     if isinstance(policy, (UntrainedPolicy, ModelPolicy)) and policy.config != config:
         raise ValueError("policy and evaluation config must match")
+    policy_family = getattr(policy, "model_family", None)
+    if model_family is None:
+        model_family = policy_family or LEGACY_MLP
+    if policy_family is not None and policy_family != model_family:
+        raise ValueError("policy and evaluation model families must match")
+    if policy_family is not None:
+        candidate_capacity = policy.candidate_capacity
+    model_contract_versions(model_family)
     episodes, replays, sidecars = [], {}, {}
     started = perf_counter()
-    env = CivSiegeEnv(config=config)
+    env = make_environment(
+        model_family,
+        config=config,
+        candidate_capacity=candidate_capacity,
+    )
     try:
         with preserve_random_state(), cpu_threads(config.torch_threads):
             for seed in sampling_seeds:
@@ -260,24 +294,50 @@ def evaluate(
                     mask = env.action_masks()
                     if not mask.any():
                         raise RuntimeError("live evaluation state has no legal actions")
-                    action_id = normalize_action_id(
-                        policy.choose(
-                            observation.copy(),
-                            mask.copy(),
-                            step=step,
-                            deterministic=deterministic,
-                            rng=rng,
-                        )
+                    policy_observation = (
+                        {key: value.copy() for key, value in observation.items()}
+                        if isinstance(observation, dict)
+                        else observation.copy()
                     )
-                    if not mask[action_id]:
+                    selected = policy.choose(
+                        policy_observation,
+                        mask.copy(),
+                        step=step,
+                        deterministic=deterministic,
+                        rng=rng,
+                    )
+                    action_index = (
+                        int(selected)
+                        if model_family == CANDIDATE_SCORER
+                        else normalize_action_id(selected)
+                    )
+                    if not 0 <= action_index < len(mask) or not mask[action_index]:
                         raise RuntimeError(
-                            f"{policy.label} requested masked action {action_id} at step {step}"
+                            f"{policy.label} requested masked action {action_index} at step {step}"
                         )
+                    if isinstance(env, CandidateCivSiegeEnv):
+                        decision = env.candidate_snapshot
+                        typed_action = decision.actions[action_index]
+                        decision_data = {
+                            "candidate_index": action_index,
+                            "typed_action_key": list(
+                                decision.action_keys[action_index]
+                            ),
+                            "candidate_list_digest": decision.decision_digest,
+                            "candidate_count": decision.candidate_count,
+                            "candidate_episode_identity": decision.episode_identity,
+                            "descriptor_version": decision.descriptor_version,
+                        }
+                    else:
+                        typed_action = decode_action(action_index)
+                        decision_data = {
+                            "action_id": action_index,
+                        }
                     observation, reward, terminated, truncated, info = env.step(
-                        action_id
+                        action_index
                     )
                     reached_zero_hp_uncaptured |= bool(
-                        observation[32] == 0 and observation[33] == 1
+                        info["city_hp"] == 0 and info["city_active"]
                     )
                     if info["invalid_action"] or truncated:
                         raise RuntimeError(
@@ -297,7 +357,8 @@ def evaluate(
                     reward_steps.append(
                         {
                             "engine_action_index": step,
-                            "action_id": action_id,
+                            **decision_data,
+                            "typed_action": encode_typed_action(typed_action),
                             "task_reward": info["task_reward"],
                             "shaping_reward": info["shaping_reward"],
                             "reward": reward,
@@ -305,7 +366,7 @@ def evaluate(
                             "reward_compensation": info["reward_compensation"],
                         }
                     )
-                    action_counts[action_kind(action_id)] += 1
+                    action_counts[typed_action_kind(typed_action)] += 1
                     if terminated:
                         break
                 else:
@@ -343,7 +404,9 @@ def evaluate(
                         reached_zero_hp_uncaptured,
                         hashlib.sha256(
                             json.dumps(
-                                [item["action_id"] for item in reward_steps]
+                                [item["typed_action"] for item in reward_steps],
+                                sort_keys=True,
+                                separators=(",", ":"),
                             ).encode()
                         ).hexdigest(),
                         discounted_task + discounted_shaping,
@@ -358,9 +421,16 @@ def evaluate(
                     record = record_game(env.game)
                     replays[key] = record
                     sidecars[key] = {
-                        "sidecar_version": 2,
+                        "sidecar_version": 3 if model_family == CANDIDATE_SCORER else 2,
                         "replay_digest": record.digest,
-                        "contract_versions": contract_versions(),
+                        "contract_versions": model_contract_versions(model_family),
+                        "model_family": model_family,
+                        "candidate_capacity": candidate_capacity
+                        if model_family == CANDIDATE_SCORER
+                        else None,
+                        "checkpoint_sha256": getattr(
+                            policy, "checkpoint_identity", None
+                        ),
                         "config": config.to_dict(),
                         "reward_parameters": reward_parameters(config),
                         "policy": policy.label,
@@ -379,6 +449,8 @@ def evaluate(
         perf_counter() - started,
         replays,
         sidecars,
+        model_family,
+        candidate_capacity,
     )
 
 
@@ -418,6 +490,8 @@ def save_report(
         json.dumps(data, indent=2, allow_nan=False) + "\n"
     )
     for key, record in report.replays.items():
+        if report.model_family == CANDIDATE_SCORER:
+            audit_candidate_steps(record, report.sidecars[key]["steps"])
         record.save(directory / f"{key}.json")
         (directory / f"{key}.rl.json").write_text(
             json.dumps(report.sidecars[key], indent=2, allow_nan=False) + "\n"
@@ -457,6 +531,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("deterministic", "stochastic"))
     parser.add_argument("--bank", choices=tuple(SEED_BANKS), default="validation")
     parser.add_argument("--model-seed", type=int, default=0)
+    parser.add_argument("--model-family", choices=MODEL_FAMILIES, default=LEGACY_MLP)
+    parser.add_argument(
+        "--candidate-capacity", type=int, default=DEFAULT_CANDIDATE_CAPACITY
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--reward-preset", choices=REWARD_PRESETS)
@@ -475,6 +553,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("the shared experiment wall-time cap is exhausted")
         if args.model is not None and args.reward_preset is not None:
             raise ValueError("a saved model uses the reward preset in its manifest")
+        if args.model is not None and args.model_family != LEGACY_MLP:
+            raise ValueError("a saved model uses the family in its manifest")
         config = AgentConfig(reward_preset=args.reward_preset or "turn-damage-v2")
         if args.model is not None:
             policy = ModelPolicy.load(args.model)
@@ -484,7 +564,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.baseline == "random":
             policy = RandomLegalPolicy()
         else:
-            policy = UntrainedPolicy(seed=args.model_seed, config=config)
+            policy = UntrainedPolicy(
+                seed=args.model_seed,
+                config=config,
+                model_family=args.model_family,
+                candidate_capacity=args.candidate_capacity,
+            )
         mode = args.mode or (
             "deterministic" if args.baseline == "scripted" else "stochastic"
         )
@@ -492,7 +577,14 @@ def main(argv: list[str] | None = None) -> int:
         seeds = SEED_BANKS[args.bank][:1] if deterministic else SEED_BANKS[args.bank]
         started = perf_counter()
         report = evaluate(
-            policy, sampling_seeds=seeds, deterministic=deterministic, config=config
+            policy,
+            sampling_seeds=seeds,
+            deterministic=deterministic,
+            config=config,
+            model_family=getattr(policy, "model_family", args.model_family),
+            candidate_capacity=getattr(
+                policy, "candidate_capacity", args.candidate_capacity
+            ),
         )
         if args.output is not None:
             save_report(report, args.output, render=args.render)

@@ -17,8 +17,9 @@ import numpy as np
 
 from engine.traces import INITIAL_VICTORY_TRACE
 from engine.types import Outcome
+from replay.codec import encode_action as encode_typed_action
 from replay.record import ReplayRecord, record_game
-from rl.actions import encode_action, normalize_action_id
+from rl.actions import decode_action, encode_action, normalize_action_id
 from rl.baselines import (
     ModelPolicy,
     Policy,
@@ -28,19 +29,31 @@ from rl.baselines import (
     preserve_random_state,
     seed_sampling,
 )
-from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, contract_versions, validate_seed
-from rl.env import CivSiegeEnv
+from rl.candidate_env import CandidateCivSiegeEnv
+from rl.candidates import (
+    DEFAULT_CANDIDATE_CAPACITY,
+    action_key,
+    audit_candidate_steps,
+)
+from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, validate_seed
 from rl.environment_spec import EnvironmentSpec, PlacementSuite, TerrainSuite
-from rl.evaluate import action_kind, wilson_interval
+from rl.evaluate import typed_action_kind, wilson_interval
 from rl.experiment import ExperimentBudget
+from rl.model import (
+    CANDIDATE_SCORER,
+    LEGACY_MLP,
+    MODEL_FAMILIES,
+    make_environment,
+    model_contract_versions,
+)
 from rl.placement_controller import verify_placement_win
 from rl.rewards import reward_parameters
 from rl.terrain_controller import verify_terrain_win
 from rl.terrain_layouts import PROFILES, TerrainLayout
 
 CASE_BANK_VERSION = 2
-REPORT_VERSION = 5
-SIDECAR_VERSION = 4
+REPORT_VERSION = 6
+SIDECAR_VERSION = 5
 BANKS = {
     "placement_validation": ("validation", 2, 100_000),
     "placement_final": ("final", 5, 200_000),
@@ -168,21 +181,30 @@ class ReferenceControllerPolicy:
     label = "reference-controller"
 
     def __init__(self) -> None:
-        self._actions: tuple[int, ...] = ()
+        self._actions = ()
 
-    def prepare(self, env: CivSiegeEnv) -> None:
+    def prepare(self, env) -> None:
         if env._layout is None:
             actions = INITIAL_VICTORY_TRACE.actions
         elif isinstance(env._layout, TerrainLayout):
             actions = verify_terrain_win(env.game.scenario).actions
         else:
             actions = verify_placement_win(env.game.scenario).actions
-        self._actions = tuple(encode_action(action) for action in actions)
+        self._actions = tuple(actions)
 
     def choose(self, observation, mask, *, step, deterministic, rng) -> int:
         if step >= len(self._actions):
             raise RuntimeError("reference witness ended before capture")
-        return self._actions[step]
+        action = self._actions[step]
+        if isinstance(observation, dict):
+            key = np.asarray(action_key(action), dtype=np.int32)
+            rows = np.flatnonzero(
+                np.all(observation["candidate_keys"] == key, axis=1) & mask
+            )
+            if len(rows) != 1:
+                raise RuntimeError("reference action is absent from candidate list")
+            return int(rows[0])
+        return encode_action(action)
 
 
 def _mean(rows: list[dict], key: str) -> float | None:
@@ -246,6 +268,8 @@ class PlacementReport:
     sidecars: dict[str, dict]
     observation_version: int = 3
     placement_suite_digest: str | None = None
+    model_family: str = LEGACY_MLP
+    candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY
 
     @property
     def summary(self) -> dict:
@@ -337,12 +361,18 @@ class PlacementReport:
 
     def to_dict(self) -> dict:
         return {
-            "evaluation_version": REPORT_VERSION,
+            "evaluation_version": REPORT_VERSION
+            if self.model_family == CANDIDATE_SCORER
+            else 5,
             "case_bank_version": CASE_BANK_VERSION,
             "environment_spec_version": EnvironmentSpec().version,
-            "contract_versions": contract_versions(
-                observation_version=self.observation_version
+            "contract_versions": model_contract_versions(
+                self.model_family, observation_version=self.observation_version
             ),
+            "model_family": self.model_family,
+            "candidate_capacity": self.candidate_capacity
+            if self.model_family == CANDIDATE_SCORER
+            else None,
             "suite_digest": self.suite_digest,
             "terrain_suite_digest": self.suite_digest
             if self.bank.startswith("terrain")
@@ -428,6 +458,13 @@ def terrain_selection_score(
     )
 
 
+def audit_candidate_sidecar(record: ReplayRecord, sidecar: dict) -> None:
+    """Rebuild every saved candidate list from standalone replay state."""
+    if sidecar.get("model_family") != CANDIDATE_SCORER:
+        return
+    audit_candidate_steps(record, sidecar.get("steps"))
+
+
 def evaluate_cases(
     policy: Policy,
     suite: PlacementSuite,
@@ -435,6 +472,8 @@ def evaluate_cases(
     *,
     config: AgentConfig = AgentConfig(),
     terrain_suite: TerrainSuite | None = None,
+    model_family: str | None = None,
+    candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
 ) -> PlacementReport:
     """Evaluate explicit cases with private envs and no caller RNG side effects."""
     if not cases or len({case.case_id for case in cases}) != len(cases):
@@ -444,6 +483,13 @@ def evaluate_cases(
         raise ValueError("evaluation cannot mix case banks")
     if isinstance(policy, (UntrainedPolicy, ModelPolicy)) and policy.config != config:
         raise ValueError("policy and evaluation config must match")
+    policy_family = getattr(policy, "model_family", None)
+    if model_family is None:
+        model_family = policy_family or LEGACY_MLP
+    if policy_family is not None and policy_family != model_family:
+        raise ValueError("policy and evaluation model families must match")
+    if policy_family is not None:
+        candidate_capacity = policy.candidate_capacity
     if isinstance(policy, RandomLegalPolicy) and any(c.deterministic for c in cases):
         raise ValueError("random baseline has no deterministic policy")
     split = BANKS[bank][0]
@@ -471,11 +517,13 @@ def evaluate_cases(
         environment = (
             EnvironmentSpec() if split == "canonical" else EnvironmentSpec.fixed(split)
         )
-    env = CivSiegeEnv(
+    env = make_environment(
+        model_family,
         config=config,
         environment=environment,
         suite=None if split == "canonical" else suite,
         terrain_suite=terrain_suite if bank.startswith("terrain") else None,
+        candidate_capacity=candidate_capacity,
     )
     episodes, replays, sidecars = [], {}, {}
     started = perf_counter()
@@ -497,27 +545,60 @@ def evaluate_cases(
                 if isinstance(policy, ReferenceControllerPolicy):
                     policy.prepare(env)
                 rewards = []
+                action_audits = []
                 action_counts = {
                     kind: 0 for kind in ("move", "melee", "ranged", "end_turn")
                 }
                 reached_zero = False
                 for step in range(MAX_LEGAL_ACTIONS):
                     mask = env.action_masks()
-                    action_id = normalize_action_id(
-                        policy.choose(
-                            observation.copy(),
-                            mask.copy(),
-                            step=step,
-                            deterministic=case.deterministic,
-                            rng=rng,
-                        )
+                    policy_observation = (
+                        {key: value.copy() for key, value in observation.items()}
+                        if isinstance(observation, dict)
+                        else observation.copy()
                     )
-                    if not mask[action_id]:
+                    selected = policy.choose(
+                        policy_observation,
+                        mask.copy(),
+                        step=step,
+                        deterministic=case.deterministic,
+                        rng=rng,
+                    )
+                    selected_index = (
+                        int(selected)
+                        if model_family == CANDIDATE_SCORER
+                        else normalize_action_id(selected)
+                    )
+                    if not 0 <= selected_index < len(mask) or not mask[selected_index]:
                         raise RuntimeError(
-                            f"{policy.label} requested masked action {action_id} in {case.case_id}"
+                            f"{policy.label} requested masked action {selected_index} in {case.case_id}"
+                        )
+                    if isinstance(env, CandidateCivSiegeEnv):
+                        decision = env.candidate_snapshot
+                        typed_action = decision.actions[selected_index]
+                        action_audits.append(
+                            {
+                                "engine_action_index": step,
+                                "candidate_index": selected_index,
+                                "typed_action_key": list(
+                                    decision.action_keys[selected_index]
+                                ),
+                                "candidate_list_digest": decision.decision_digest,
+                                "candidate_count": decision.candidate_count,
+                                "candidate_episode_identity": decision.episode_identity,
+                                "descriptor_version": decision.descriptor_version,
+                            }
+                        )
+                    else:
+                        typed_action = decode_action(selected_index)
+                        action_audits.append(
+                            {
+                                "engine_action_index": step,
+                                "action_id": selected_index,
+                            }
                         )
                     observation, reward, terminated, truncated, info = env.step(
-                        action_id
+                        selected_index
                     )
                     if truncated or info["invalid_action"]:
                         raise RuntimeError("invalid or truncated evaluation step")
@@ -525,14 +606,21 @@ def evaluate_cases(
                     rewards.append(
                         (reward, info["task_reward"], info["shaping_reward"])
                     )
-                    action_counts[action_kind(action_id)] += 1
+                    action_counts[typed_action_kind(typed_action)] += 1
                     if terminated:
                         break
                 else:
                     raise RuntimeError(f"case {case.case_id} exceeded action bound")
                 snapshot = env.game.snapshot()
                 layout = env._layout
-                sequence = tuple(encode_action(action) for action in env.game.actions)
+                typed_sequence = tuple(
+                    encode_typed_action(action) for action in env.game.actions
+                )
+                legacy_sequence = (
+                    tuple(encode_action(action) for action in env.game.actions)
+                    if model_family == LEGACY_MLP
+                    else None
+                )
                 episode = {
                     **asdict(case),
                     "suite_digest": terrain_suite.digest
@@ -570,7 +658,7 @@ def evaluate_cases(
                     else layout.river_edge_count,
                     "outcome": snapshot.outcome.value,
                     "turn": snapshot.turn,
-                    "action_count": len(sequence),
+                    "action_count": len(typed_sequence),
                     "alive_attackers": sum(unit.alive for unit in snapshot.units),
                     "city_hp": snapshot.cities[0].hp,
                     "zero_hp_uncaptured": bool(
@@ -589,7 +677,9 @@ def evaluate_cases(
                     "outcome_score": info["outcome_score"],
                     "action_counts": action_counts,
                     "action_sequence_sha256": hashlib.sha256(
-                        json.dumps(sequence).encode()
+                        json.dumps(
+                            typed_sequence, sort_keys=True, separators=(",", ":")
+                        ).encode()
                     ).hexdigest(),
                 }
                 episodes.append(episode)
@@ -605,27 +695,40 @@ def evaluate_cases(
                     record = record_game(env.game)
                     replays[key] = record
                     sidecars[key] = {
-                        "sidecar_version": SIDECAR_VERSION,
+                        "sidecar_version": SIDECAR_VERSION
+                        if model_family == CANDIDATE_SCORER
+                        else 4,
                         "case": asdict(case),
                         "suite_digest": episode["suite_digest"],
                         "environment_spec": environment.to_dict(),
                         "replay_digest": record.digest,
-                        "contract_versions": contract_versions(
-                            observation_version=environment.observation_version
+                        "contract_versions": model_contract_versions(
+                            model_family,
+                            observation_version=environment.observation_version,
+                        ),
+                        "model_family": model_family,
+                        "candidate_capacity": candidate_capacity
+                        if model_family == CANDIDATE_SCORER
+                        else None,
+                        "checkpoint_sha256": getattr(
+                            policy, "checkpoint_identity", None
                         ),
                         "reward_parameters": reward_parameters(config),
                         "policy": policy.label,
-                        "action_ids": list(sequence),
+                        "typed_actions": list(typed_sequence),
+                        "action_ids": None
+                        if legacy_sequence is None
+                        else list(legacy_sequence),
                         "steps": [
                             {
-                                "engine_action_index": index,
-                                "action_id": action_id,
+                                **audit,
+                                "typed_action": typed_action,
                                 "reward": row[0],
                                 "task_reward": row[1],
                                 "shaping_reward": row[2],
                             }
-                            for index, (action_id, row) in enumerate(
-                                zip(sequence, rewards)
+                            for audit, typed_action, row in zip(
+                                action_audits, typed_sequence, rewards
                             )
                         ],
                         "episode": episode,
@@ -648,6 +751,8 @@ def evaluate_cases(
         sidecars,
         environment.observation_version,
         suite.digest if split != "canonical" else None,
+        model_family,
+        candidate_capacity,
     )
 
 
@@ -694,6 +799,7 @@ def save_placement_report(report: PlacementReport, directory: str | Path) -> Pat
     )
     for key, replay in report.replays.items():
         replay.verify()
+        audit_candidate_sidecar(replay, report.sidecars[key])
         replay.save(directory / f"{key}.json")
         (directory / f"{key}.rl.json").write_text(
             json.dumps(report.sidecars[key], indent=2, allow_nan=False) + "\n"
@@ -707,7 +813,7 @@ def compare_saved_reports(paths: tuple[str | Path, ...]) -> dict:
         raise ValueError("comparison needs at least one report")
     reports = [json.loads(Path(path).read_text()) for path in paths]
     for report in reports:
-        if report.get("evaluation_version") not in (3, 4, REPORT_VERSION):
+        if report.get("evaluation_version") not in (3, 4, 5, REPORT_VERSION):
             raise ValueError(
                 "Step 1 comparison requires v3/v4 placement reports; historical older reports use rl.compare"
             )
@@ -751,6 +857,10 @@ def main(argv: list[str] | None = None) -> int:
         "--mode", choices=("all", "deterministic", "stochastic"), default="all"
     )
     parser.add_argument("--model-seed", type=int, default=0)
+    parser.add_argument("--model-family", choices=MODEL_FAMILIES, default=LEGACY_MLP)
+    parser.add_argument(
+        "--candidate-capacity", type=int, default=DEFAULT_CANDIDATE_CAPACITY
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--experiment-root",
@@ -798,7 +908,11 @@ def main(argv: list[str] | None = None) -> int:
             policy = RandomLegalPolicy()
             cases = tuple(row for row in cases if not row.deterministic)
         elif args.baseline == "untrained":
-            policy = UntrainedPolicy(seed=args.model_seed)
+            policy = UntrainedPolicy(
+                seed=args.model_seed,
+                model_family=args.model_family,
+                candidate_capacity=args.candidate_capacity,
+            )
         else:
             policy = ModelPolicy.load(args.model)
         config = (
@@ -807,7 +921,15 @@ def main(argv: list[str] | None = None) -> int:
             else AgentConfig()
         )
         report = evaluate_cases(
-            policy, suite, cases, config=config, terrain_suite=terrain_suite
+            policy,
+            suite,
+            cases,
+            config=config,
+            terrain_suite=terrain_suite,
+            model_family=getattr(policy, "model_family", args.model_family),
+            candidate_capacity=getattr(
+                policy, "candidate_capacity", args.candidate_capacity
+            ),
         )
         save_placement_report(report, args.output)
         if budget is not None:
