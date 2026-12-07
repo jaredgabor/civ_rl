@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from engine.state import GameState
-from engine.types import Coordinate, Owner
+from engine.types import Coordinate
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +21,7 @@ def movement_quote(
     A river edge adds the ruleset surcharge. If that exceeds available MP, a
     unit still crosses when it starts the move at full base MP, ending at zero.
     """
-    if state.outcome is not None or state.active_owner != Owner.ATTACKER:
+    if state.outcome is not None:
         return None
     if type(unit_id) is not int or unit_id not in state.units.live_ids(
         state.active_owner
@@ -36,7 +36,8 @@ def movement_quote(
         return None
     if entry_cost is None or state.unit_at(destination) is not None:
         return None
-    if state.city_at(destination) is not None:
+    city_id = state.city_at(destination)
+    if city_id is not None and state.cities.view(city_id).owner != state.active_owner:
         return None
     river = state.map.edge_has_river(unit.position, destination)
     cost = entry_cost + (state.rules.river_surcharge if river else 0)

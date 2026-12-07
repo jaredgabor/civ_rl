@@ -23,6 +23,7 @@ def resolve_move(state: GameState, action: Move, action_id: int) -> MoveEvent:
     state.units.unit_position[action.unit_id] = action.destination
     state.units.unit_movement_remaining[action.unit_id] = quote.remaining_after
     state.units.unit_moved[action.unit_id] = True
+    state.units.unit_fortified[action.unit_id] = False
     return MoveEvent(
         action_id=action_id,
         unit_id=action.unit_id,

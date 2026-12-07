@@ -6,10 +6,17 @@ from dataclasses import asdict, dataclass, fields
 OBSERVATION_VERSION = 3
 LEGACY_OBSERVATION_VERSION = 2
 ACTION_VERSION = 1
-REWARD_VERSION = 2
+REWARD_VERSION = 3
 CONFIG_VERSION = 2
-MAX_LEGAL_ACTIONS = 140
-REWARD_PRESETS = ("legacy", "turn-damage-v2")
+ACTION_COUNT_FEATURE_SCALE = 140
+EVALUATION_ACTION_LIMIT = 1_000
+REWARD_PRESETS = (
+    "legacy",
+    "turn-damage-v2",
+    "turn-distance-v1",
+    "turn-units-v1",
+    "turn-tactics-v1",
+)
 
 
 def contract_versions(
@@ -23,6 +30,42 @@ def contract_versions(
         "action": ACTION_VERSION,
         "reward": REWARD_VERSION,
     }
+
+
+def contracts_compatible_for_reward_upgrade(actual: dict, expected: dict) -> bool:
+    """Accept the one approved historical reward transition.
+
+    Reward-v2 and reward-v3 use the same policy inputs and outputs. Version 3 only
+    removes reward's action-count bonus and its 140-action validation bound.
+    """
+    if actual == expected:
+        return True
+    historical = dict(expected)
+    historical["reward"] = 2
+    return actual == historical
+
+
+def contracts_compatible_for_entity_upgrade(actual: dict, expected: dict) -> bool:
+    """Accept exact/resolved rewards or the shape-preserving EA08→D05 schema.
+
+    This does not authorize arbitrary entity schema changes. D05 only assigns
+    meanings to two existing city features and enables defended candidates;
+    policy tensor dimensions and optimizer parameter identities are unchanged.
+    """
+    if contracts_compatible_for_reward_upgrade(actual, expected):
+        return True
+    if not isinstance(actual, dict) or not isinstance(expected, dict):
+        return False
+    if expected.get("observation") != 6 or expected.get("entity_schema") != 2:
+        return False
+    historical = dict(expected)
+    historical.update(
+        observation=5,
+        entity_schema=1,
+        action=3,
+        candidate_snapshot=2,
+    )
+    return contracts_compatible_for_reward_upgrade(actual, historical)
 
 
 @dataclass(frozen=True, slots=True)

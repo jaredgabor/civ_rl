@@ -7,7 +7,12 @@ import pytest
 
 from rl.actions import ACTION_COUNT
 from rl.env import CivSiegeEnv
-from rl.environment_spec import ACCEPTED_SUITE_DIGEST, EnvironmentSpec, PlacementSuite
+from rl.environment_spec import (
+    ACCEPTED_SUITE_DIGEST,
+    MM06C_FINAL_PLACEMENT_SUITE_DIGEST,
+    EnvironmentSpec,
+    PlacementSuite,
+)
 from rl.observation import OBSERVATION_SIZE
 from rl.placements import make_placement
 
@@ -35,6 +40,18 @@ def test_spec_codec_and_source_rejection(suite):
         CivSiegeEnv(environment=EnvironmentSpec.train_pool())
     with pytest.raises(ValueError):
         CivSiegeEnv(suite=suite)
+    final = EnvironmentSpec.fixed(
+        "final", suite_digest=MM06C_FINAL_PLACEMENT_SUITE_DIGEST
+    )
+    assert EnvironmentSpec.from_dict(final.to_dict()) == final
+    with pytest.raises(ValueError, match="training pool"):
+        EnvironmentSpec(
+            mode="train_pool",
+            family=final.family,
+            suite_digest=MM06C_FINAL_PLACEMENT_SUITE_DIGEST,
+            split="train",
+            canonical_probability=0.1,
+        )
 
 
 def test_seeded_pool_reproducible_independent_and_train_only(suite):

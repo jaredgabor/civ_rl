@@ -8,8 +8,15 @@ from engine.game import Game
 from engine.scenarios import InitialSiegeScenario, ScenarioSpec
 from engine.types import Outcome
 from rl.actions import ACTION_COUNT, action_mask, decode_action, normalize_action_id
-from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, contract_versions, validate_seed
-from rl.environment_spec import EnvironmentSpec, PlacementSuite, TerrainSuite
+from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.ea08_scenario_suite import EA08Scenario
+from rl.environment_spec import (
+    CORE_TERRAIN_PROFILES,
+    EA08Suite,
+    EnvironmentSpec,
+    PlacementSuite,
+    TerrainSuite,
+)
 from rl.observation import encode_observation, observation_size, validate_scenario
 from rl.placements import Placement
 from rl.rewards import transition_reward
@@ -28,26 +35,30 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         environment: EnvironmentSpec = EnvironmentSpec(),
         suite: PlacementSuite | None = None,
         terrain_suite: TerrainSuite | None = None,
+        ea08_suite: EA08Suite | None = None,
         config: AgentConfig = AgentConfig(),
         render_mode: str | None = None,
+        allow_variable_scenario: bool = False,
     ) -> None:
         super().__init__()
         if scenario is not None and environment.mode != "canonical":
             raise ValueError("scenario and suite environment are ambiguous")
         scenario = InitialSiegeScenario() if scenario is None else scenario
-        validate_scenario(scenario)
+        if not allow_variable_scenario:
+            validate_scenario(scenario)
         terrain_mode = environment.mode.startswith("terrain_")
         open_mode = environment.mode in ("fixed", "train_pool")
+        ea08_mode = environment.mode.startswith("ea08_")
         if environment.mode == "canonical":
-            if suite is not None or terrain_suite is not None:
+            if suite is not None or terrain_suite is not None or ea08_suite is not None:
                 raise ValueError("canonical mode cannot receive suite sources")
         elif open_mode:
-            if suite is None or terrain_suite is not None:
+            if suite is None or terrain_suite is not None or ea08_suite is not None:
                 raise ValueError("placement mode requires exactly one placement suite")
             if suite.digest != environment.suite_digest:
                 raise ValueError("suite digest differs from environment specification")
         elif terrain_mode:
-            if suite is None or terrain_suite is None:
+            if suite is None or terrain_suite is None or ea08_suite is not None:
                 raise ValueError("terrain mode requires both accepted suite sources")
             if (
                 terrain_suite.digest != environment.suite_digest
@@ -55,13 +66,20 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
                 or suite.digest != environment.placement_suite_digest
             ):
                 raise ValueError("terrain suite digests differ from the specification")
+        elif ea08_mode:
+            if suite is not None or terrain_suite is not None or ea08_suite is None:
+                raise ValueError("EA08 mode requires exactly one EA08 suite")
+            if ea08_suite.digest != environment.suite_digest:
+                raise ValueError("EA08 suite digest differs from the specification")
         if render_mode not in (None, "rgb_array"):
             raise ValueError("render_mode must be None or 'rgb_array'")
         self.config = config
         self.environment = environment
         self.suite = suite
         self.terrain_suite = terrain_suite
+        self.ea08_suite = ea08_suite
         self.render_mode = render_mode
+        self._scenario = scenario
         self.game = Game(scenario)
         self.action_space = spaces.Discrete(ACTION_COUNT)
         self.observation_space = spaces.Box(
@@ -74,7 +92,7 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         self._renderer = None
         self._last_action = None
         self._last_events = ()
-        self._layout: Placement | TerrainLayout | None = None
+        self._layout: Placement | TerrainLayout | EA08Scenario | None = None
         self._source_rng: np.random.Generator | None = None
         self._layout_rng: np.random.Generator | None = None
         self._engine_rng: np.random.Generator | None = None
@@ -82,18 +100,23 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         if seed is not None:
             validate_seed(seed)
-        if self.environment.mode in ("fixed", "terrain_fixed"):
-            if type(options) is not dict or not {"layout_id"} <= set(options) <= {
-                "layout_id",
+        if self.environment.mode in ("fixed", "terrain_fixed", "ea08_fixed"):
+            identity_key = (
+                "scenario_id" if self.environment.mode == "ea08_fixed" else "layout_id"
+            )
+            if type(options) is not dict or not {identity_key} <= set(options) <= {
+                identity_key,
                 "engine_seed",
             }:
-                raise ValueError("fixed reset requires layout_id")
+                raise ValueError(f"fixed reset requires {identity_key}")
             source = (
                 self.terrain_suite
                 if self.environment.mode == "terrain_fixed"
+                else self.ea08_suite
+                if self.environment.mode == "ea08_fixed"
                 else self.suite
             )
-            layout = source.find(options["layout_id"], self.environment.split)
+            layout = source.find(options[identity_key], self.environment.split)
             if "engine_seed" in options:
                 validate_seed(options["engine_seed"])
         elif options:
@@ -122,7 +145,10 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
                 else:
                     pool = self.suite.for_split("train")
                     layout = pool[int(self._layout_rng.integers(len(pool)))]
-            elif self.environment.mode == "terrain_train_pool":
+            elif self.environment.mode in (
+                "terrain_train_pool",
+                "terrain_core_train_pool",
+            ):
                 draw = self._source_rng.random()
                 if draw < self.environment.canonical_probability:
                     layout = None
@@ -133,28 +159,42 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
                     pool = self.suite.for_split("train")
                     layout = pool[int(self._layout_rng.integers(len(pool)))]
                 else:
-                    profile = PROFILES[int(self._layout_rng.integers(len(PROFILES)))]
+                    profiles = (
+                        CORE_TERRAIN_PROFILES
+                        if self.environment.mode == "terrain_core_train_pool"
+                        else PROFILES
+                    )
+                    profile = profiles[int(self._layout_rng.integers(len(profiles)))]
                     pool = self.terrain_suite.for_profile("train", profile)
+                    layout = pool[int(self._layout_rng.integers(len(pool)))]
+            elif self.environment.mode == "terrain_mountain_train_pool":
+                pool = self.terrain_suite.for_profile("train", "mountains")
+                layout = pool[int(self._layout_rng.integers(len(pool)))]
+            elif self.environment.mode == "ea08_train_pool":
+                if self._layout_rng.random() < self.environment.canonical_probability:
+                    layout = None
+                else:
+                    pool = self.ea08_suite.for_split("train")
                     layout = pool[int(self._layout_rng.integers(len(pool)))]
             engine_seed = (
                 options["engine_seed"]
-                if self.environment.mode in ("fixed", "terrain_fixed")
+                if self.environment.mode in ("fixed", "terrain_fixed", "ea08_fixed")
                 and "engine_seed" in options
                 else int(self._engine_rng.integers(0, 2**32))
             )
         self._layout = layout
-        selected = InitialSiegeScenario() if layout is None else layout.scenario()
+        selected = self._scenario if layout is None else layout.scenario()
         self.game = Game(selected, seed=engine_seed)
         self._ready = True
         self._last_action, self._last_events = None, ()
         self._renderer = None
-        return (
-            encode_observation(
-                self.game.snapshot(),
-                0,
-                version=self.environment.observation_version,
-            ),
-            self._info(),
+        return self._reset_observation(), self._info()
+
+    def _reset_observation(self) -> np.ndarray:
+        return encode_observation(
+            self.game.snapshot(),
+            0,
+            version=self.environment.observation_version,
         )
 
     def _require_reset(self) -> None:
@@ -177,11 +217,14 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
             self._layout if isinstance(self._layout, TerrainLayout) else None
         )
         placement_layout = self._layout if isinstance(self._layout, Placement) else None
+        ea08_scenario = self._layout if isinstance(self._layout, EA08Scenario) else None
         family = (
             "canonical"
             if self._layout is None
             else "terrain-siege-v1"
             if terrain_layout is not None
+            else "ea08-variable-plain-v1"
+            if ea08_scenario is not None
             else "open-siege-placement-v1"
         )
         return {
@@ -189,13 +232,15 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
             "environment_spec_version": self.environment.version,
             "layout_id": "canonical"
             if self._layout is None
+            else ea08_scenario.scenario_id
+            if ea08_scenario is not None
             else self._layout.layout_id,
             "scenario_family": family,
             "terrain_layout_id": None
             if terrain_layout is None
             else terrain_layout.layout_id,
             "base_placement_id": None
-            if self._layout is None
+            if self._layout is None or ea08_scenario is not None
             else terrain_layout.base_layout_id
             if terrain_layout is not None
             else placement_layout.layout_id,
@@ -205,11 +250,17 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
             else None,
             "placement_suite_digest": self.environment.placement_suite_digest
             if self.environment.mode.startswith("terrain_")
+            else None
+            if self.environment.mode.startswith("ea08_")
             else self.environment.suite_digest,
             "split": "canonical" if self._layout is None else self._layout.split,
             "distance_stratum": None
-            if self._layout is None
+            if self._layout is None or ea08_scenario is not None
             else self._layout.distance_stratum,
+            "ea08_category": None if ea08_scenario is None else ea08_scenario.category,
+            "board_width": self.game.scenario.width,
+            "board_height": self.game.scenario.height,
+            "roster_size": len(self.game.scenario.units),
             "terrain_profile": None
             if terrain_layout is None
             else terrain_layout.profile,
@@ -269,9 +320,13 @@ class CivSiegeEnv(gym.Env[np.ndarray, int]):
         self._last_action, self._last_events = decoded, events
         after = self.game.snapshot()
         count = len(self.game.actions)
-        reward = transition_reward(before, after, self.config, action_count=count)
-        if len(self.game.actions) > MAX_LEGAL_ACTIONS:
-            raise RuntimeError("legal episode exceeded the 140-action bound")
+        reward = transition_reward(
+            before,
+            after,
+            self.config,
+            action_count=count,
+            rules=self.game.scenario.rules,
+        )
         return (
             encode_observation(
                 after, count, version=self.environment.observation_version

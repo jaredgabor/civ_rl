@@ -16,6 +16,15 @@ from rl.train import train
 SMALL = replace(AgentConfig(), n_envs=2, n_steps=16, batch_size=16, n_epochs=1)
 
 
+def test_budget_initialize_materializes_an_empty_compatible_ledger(tmp_path) -> None:
+    budget = ExperimentBudget(tmp_path / "experiment", max_actions=96, max_seconds=10)
+    summary = budget.initialize()
+    assert budget.path.is_file()
+    assert summary["runs"] == []
+    assert summary["remaining_actions"] == 96
+    assert budget.initialize() == summary
+
+
 def test_budget_reserves_rounded_rollouts_and_charges_actual_runs(tmp_path) -> None:
     budget = ExperimentBudget(tmp_path / "experiment", max_actions=96, max_seconds=10)
     first = budget.root / "first"
@@ -104,6 +113,11 @@ def test_training_continues_weights_and_selection_with_shared_budget(tmp_path) -
         stage="smoke",
     )
     assert first.actual_timesteps == first.cumulative_timesteps == 32
+    parent_manifest_path = parent / "manifest.json"
+    parent_manifest = json.loads(parent_manifest_path.read_text())
+    parent_manifest["contract_versions"]["reward"] = 2
+    parent_manifest["reward_parameters"]["capture_action_bonus"] = 0.01
+    parent_manifest_path.write_text(json.dumps(parent_manifest))
     second = train(
         seed=0,
         total_timesteps=32,
@@ -133,6 +147,7 @@ def test_training_continues_weights_and_selection_with_shared_budget(tmp_path) -
     manifest = json.loads((child / "manifest.json").read_text())
     assert manifest["parent_checkpoint"].endswith("parent/checkpoints/latest.zip")
     assert manifest["parent_checkpoint_sha256"]
+    assert manifest["reward_contract_transition"] == {"from": 2, "to": 3}
     assert "uninterrupted equivalence is not claimed" in manifest["resume_semantics"]
     assert (child / "checkpoints" / "selected.zip").is_file()
     ledger = ExperimentBudget(root).summary()

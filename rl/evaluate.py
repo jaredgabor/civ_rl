@@ -8,7 +8,6 @@ import platform
 import subprocess
 from collections import Counter
 from dataclasses import asdict, dataclass
-from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
 
@@ -29,21 +28,29 @@ from rl.baselines import (
     ScriptedPolicy,
     UntrainedPolicy,
     cpu_threads,
+    policy_uses_mps,
     preserve_random_state,
     seed_sampling,
 )
 from rl.candidate_env import CandidateCivSiegeEnv
 from rl.candidates import DEFAULT_CANDIDATE_CAPACITY, audit_candidate_steps
-from rl.config import REWARD_PRESETS, AgentConfig, validate_seed
-from rl.env import MAX_LEGAL_ACTIONS
+from rl.config import (
+    EVALUATION_ACTION_LIMIT,
+    REWARD_PRESETS,
+    AgentConfig,
+    validate_seed,
+)
+from rl.entity_observation import audit_entity_candidate_steps
 from rl.experiment import ExperimentBudget
 from rl.model import (
     CANDIDATE_SCORER,
     LEGACY_MLP,
     MODEL_FAMILIES,
+    is_candidate_model_family,
     make_environment,
     model_contract_versions,
 )
+from rl.provenance import package_version
 from rl.rewards import reward_parameters
 
 SEED_BANKS = {
@@ -194,11 +201,13 @@ class EvaluationReport:
 
     def to_dict(self) -> dict:
         return {
-            "evaluation_version": 3 if self.model_family == CANDIDATE_SCORER else 2,
+            "evaluation_version": 3
+            if is_candidate_model_family(self.model_family)
+            else 2,
             "contract_versions": model_contract_versions(self.model_family),
             "model_family": self.model_family,
             "candidate_capacity": self.candidate_capacity
-            if self.model_family == CANDIDATE_SCORER
+            if is_candidate_model_family(self.model_family)
             else None,
             "seed_bank_version": SEED_BANK_VERSION,
             "config": self.config.to_dict(),
@@ -275,7 +284,10 @@ def evaluate(
         candidate_capacity=candidate_capacity,
     )
     try:
-        with preserve_random_state(), cpu_threads(config.torch_threads):
+        with (
+            preserve_random_state(include_mps=policy_uses_mps(policy)),
+            cpu_threads(config.torch_threads),
+        ):
             for seed in sampling_seeds:
                 seed_sampling(seed)
                 rng = np.random.default_rng(seed)
@@ -290,7 +302,7 @@ def evaluate(
                     kind: 0 for kind in ("move", "melee", "ranged", "end_turn")
                 }
                 reached_zero_hp_uncaptured = False
-                for step in range(MAX_LEGAL_ACTIONS):
+                for step in range(EVALUATION_ACTION_LIMIT):
                     mask = env.action_masks()
                     if not mask.any():
                         raise RuntimeError("live evaluation state has no legal actions")
@@ -308,7 +320,7 @@ def evaluate(
                     )
                     action_index = (
                         int(selected)
-                        if model_family == CANDIDATE_SCORER
+                        if is_candidate_model_family(model_family)
                         else normalize_action_id(selected)
                     )
                     if not 0 <= action_index < len(mask) or not mask[action_index]:
@@ -359,6 +371,13 @@ def evaluate(
                             "engine_action_index": step,
                             **decision_data,
                             "typed_action": encode_typed_action(typed_action),
+                            "defender_phase_actions": [
+                                encode_typed_action(action)
+                                for action in info.get("defender_phase_actions", ())
+                            ],
+                            "defender_phase_damage_to_attackers": info.get(
+                                "defender_phase_damage_to_attackers", 0
+                            ),
                             "task_reward": info["task_reward"],
                             "shaping_reward": info["shaping_reward"],
                             "reward": reward,
@@ -371,7 +390,8 @@ def evaluate(
                         break
                 else:
                     raise RuntimeError(
-                        "evaluation did not terminate within 140 legal actions"
+                        "evaluation did not terminate within "
+                        f"{EVALUATION_ACTION_LIMIT} legal actions"
                     )
                 snapshot = env.game.snapshot()
                 city = snapshot.cities[0]
@@ -421,12 +441,14 @@ def evaluate(
                     record = record_game(env.game)
                     replays[key] = record
                     sidecars[key] = {
-                        "sidecar_version": 3 if model_family == CANDIDATE_SCORER else 2,
+                        "sidecar_version": 3
+                        if is_candidate_model_family(model_family)
+                        else 2,
                         "replay_digest": record.digest,
                         "contract_versions": model_contract_versions(model_family),
                         "model_family": model_family,
                         "candidate_capacity": candidate_capacity
-                        if model_family == CANDIDATE_SCORER
+                        if is_candidate_model_family(model_family)
                         else None,
                         "checkpoint_sha256": getattr(
                             policy, "checkpoint_identity", None
@@ -476,7 +498,7 @@ def save_report(
         "python": platform.python_version(),
         "platform": platform.platform(),
         "packages": {
-            name: version(name)
+            name: package_version(name)
             for name in (
                 "numpy",
                 "gymnasium",
@@ -492,6 +514,8 @@ def save_report(
     for key, record in report.replays.items():
         if report.model_family == CANDIDATE_SCORER:
             audit_candidate_steps(record, report.sidecars[key]["steps"])
+        elif is_candidate_model_family(report.model_family):
+            audit_entity_candidate_steps(record, report.sidecars[key]["steps"])
         record.save(directory / f"{key}.json")
         (directory / f"{key}.rl.json").write_text(
             json.dumps(report.sidecars[key], indent=2, allow_nan=False) + "\n"

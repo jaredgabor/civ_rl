@@ -7,7 +7,7 @@ from engine.rules import STANDARD_RULES
 from engine.scenarios import InitialSiegeScenario, ScenarioSpec
 from engine.state import StateSnapshot
 from engine.types import Feature, Owner, Terrain, UnitKind
-from rl.config import MAX_LEGAL_ACTIONS
+from rl.config import ACTION_COUNT_FEATURE_SCALE
 
 DYNAMIC_OBSERVATION_SIZE = 36
 OBSERVATION_V2_SIZE = DYNAMIC_OBSERVATION_SIZE
@@ -78,8 +78,8 @@ def _dynamic_values(snapshot: StateSnapshot, action_count: int) -> list[float]:
         or snapshot.turn_limit != 20
     ):
         raise ValueError("snapshot does not have the v2/v3 unit, city, and time slots")
-    if type(action_count) is not int or not 0 <= action_count <= MAX_LEGAL_ACTIONS:
-        raise ValueError("action_count must be an integer in [0, 140]")
+    if type(action_count) is not int or action_count < 0:
+        raise ValueError("action_count must be a nonnegative integer")
     values = []
     for unit in snapshot.units:
         values.extend(
@@ -102,7 +102,7 @@ def _dynamic_values(snapshot: StateSnapshot, action_count: int) -> list[float]:
             city.hp / city.max_hp,
             float(city.active),
             snapshot.turn / 20,
-            action_count / MAX_LEGAL_ACTIONS,
+            min(action_count / ACTION_COUNT_FEATURE_SCALE, 1.0),
         )
     )
     return values

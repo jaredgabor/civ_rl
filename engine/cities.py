@@ -20,7 +20,7 @@ class CityView:
 
 
 class CityStates:
-    """Fixed-capacity cities with stable IDs and no v1 walls or garrisons."""
+    """Fixed-capacity cities with stable IDs; occupancy lives in unit state."""
 
     def __init__(self, max_cities: int = 10, rules: Ruleset = STANDARD_RULES) -> None:
         if type(max_cities) is not int or max_cities <= 0:

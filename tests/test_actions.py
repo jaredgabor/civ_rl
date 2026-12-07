@@ -14,6 +14,7 @@ from engine.actions import (
     MeleeAttack,
     Move,
     MoveEvent,
+    PhaseEvent,
     RangedAttack,
     TerminalEvent,
     TurnEvent,
@@ -148,13 +149,14 @@ def test_movement_rejects_occupied_city_terrain_and_nonadjacent() -> None:
     assert movement_quote(make_state(hill), 0, (2, 0)) == MovementQuote(2, 0, False)
 
 
-def test_inactive_and_terminal_states_offer_no_actions() -> None:
+def test_active_defender_and_terminal_states_offer_expected_actions() -> None:
     state = make_state()
     state.active_owner = Owner.DEFENDER
-    assert legal_actions(state) == ()
+    assert Move(3, (5, 4)) in legal_actions(state)
+    assert EndTurn(Owner.DEFENDER) in legal_actions(state)
     with pytest.raises(IllegalAction) as error:
-        require_legal_action(state, EndTurn(Owner.DEFENDER))
-    assert error.value.code == "inactive_side"
+        require_legal_action(state, EndTurn(Owner.ATTACKER))
+    assert error.value.code == "not_legal"
     state.active_owner = Owner.ATTACKER
     state.cities.damage(0, 100)
     state.cities.capture(0)
@@ -179,6 +181,7 @@ def test_structured_rejection_and_records_are_immutable() -> None:
         DeathEvent(1, 0, (2, 0)),
         HealEvent(1, TargetKind.CITY, 0, 10, 90, 100),
         TurnEvent(1, 1, 2),
+        PhaseEvent(1, Owner.DEFENDER, 2),
         CaptureEvent(1, 0, 0, (2, 2)),
         TerminalEvent(1, Outcome.CITY_CAPTURED),
     )

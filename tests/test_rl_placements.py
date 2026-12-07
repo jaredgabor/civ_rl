@@ -209,6 +209,31 @@ def test_suite_reproducible_and_rejects_relabelled_or_swapped_leakage(
         validate_suite(canonical)
 
 
+def test_generator_can_exclude_a_frozen_suite(small_suite) -> None:
+    suite, _, _ = small_suite
+    old_layouts = validate_suite(suite)
+    excluded = frozenset(
+        placement_key(row.city, row.warriors, row.slinger) for row in old_layouts
+    )
+    new_suite, _, audit = generate_suite(
+        seed=29,
+        sizes={"train": 54, "validation": 54, "final": 54},
+        excluded_keys=excluded,
+    )
+    new_layouts = validate_suite(new_suite)
+    new_keys = {
+        placement_key(row.city, row.warriors, row.slinger) for row in new_layouts
+    }
+    assert not excluded & new_keys
+    assert audit["excluded_candidates"] == len(excluded)
+    with pytest.raises(ValueError, match="frozenset"):
+        generate_suite(
+            seed=29,
+            sizes={"train": 54, "validation": 54, "final": 54},
+            excluded_keys=set(),
+        )
+
+
 def test_saved_suite_and_separate_witnesses_replay_and_reject_tampering(
     small_suite, tmp_path
 ) -> None:

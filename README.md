@@ -6,10 +6,12 @@ The deterministic siege engine, first 6×6 benchmark, visualization, replay,
 RL environment/baselines, and training harness are implemented. Three
 independently trained policies now capture across held-out open-map placements
 while retaining the original opening; see the
-[Step 1 results and handoff](STEP1_PLACEMENT_RESULTS_AND_HANDOFF.md).
+[Step 1 results and handoff](planning_docs/STEP1/STEP1_PLACEMENT_RESULTS_AND_HANDOFF.md).
 The proposed next milestone is the streamlined, two-seed
-[Step 2 terrain-routing plan](STEP2_TERRAIN_IMPLEMENTATION_PLAN.md).
-See the [implementation plan](IMPLEMENTATION_PLAN.md), [ordered tickets](IMPLEMENTATION_TICKETS.md), [progress log](IMPLEMENTATION_PROGRESS.md), and [engine readiness audit](ENGINE_READINESS.md).
+[Step 2 terrain-routing plan](planning_docs/STEP2/STEP2_TERRAIN_IMPLEMENTATION_PLAN.md).
+See the [implementation plan](planning_docs/ENGINE/IMPLEMENTATION_PLAN.md), [ordered tickets](planning_docs/ENGINE/IMPLEMENTATION_TICKETS.md), [progress log](planning_docs/IMPLEMENTATION_PROGRESS.md), and [engine readiness audit](planning_docs/ENGINE/ENGINE_READINESS.md).
+
+Planning documents are grouped by phase under `planning_docs/`: [engine](planning_docs/ENGINE/IMPLEMENTATION_PLAN.md), [RL foundation](planning_docs/RL/RL_IMPLEMENTATION_PLAN.md), [reward experiments](planning_docs/REWARD/RL_REWARD_EXPERIMENT_PLAN.md), [Step 1](planning_docs/STEP1/STEP1_PLACEMENT_IMPLEMENTATION_PLAN.md), [Step 2](planning_docs/STEP2/STEP2_TERRAIN_IMPLEMENTATION_PLAN.md), and [model migration](planning_docs/MODEL_MIGRATION/MODEL_MIGRATION_IMPLEMENTATION_PLAN.md). The [roadmap](planning_docs/ROADMAP/NEXT_STEPS_ROADMAP.md) and [speedup plan](planning_docs/SPEEDUP/SPEEDUP_TRAINING_IMPLEMENTATION_PLAN.md) have their own folders; the [progress log](planning_docs/IMPLEMENTATION_PROGRESS.md) stays directly in `planning_docs/`, while the [working instructions](AGENTS.md) stay at the repository root.
 
 Set up the locked environment with `uv sync --locked`. Run tests with `uv run --locked pytest`, lint with `uv run --locked ruff check .`, and check formatting with `uv run --locked ruff format --check .`.
 
@@ -17,9 +19,12 @@ The optional RL tools use `uv sync --locked --group rl`. For RL work, include
 `--group rl` in test and Ruff commands, e.g. `uv run --locked --group rl pytest`.
 The lockfile currently resolves Gymnasium 1.4.0, SB3/SB3-Contrib 2.9.0,
 PyTorch 2.14.1, and TensorBoard 2.21.0 on the existing Python 3.13 environment.
-The approved [RL plan](RL_IMPLEMENTATION_PLAN.md) defines this phase.
-The [R06 pilot report](R06_PILOT_REPORT.md) records the original 249,856-action
-run. The [reward experiment plan](RL_REWARD_EXPERIMENT_PLAN.md) specifies the
+For defended-city training, the normal two-seed launch command and optional
+CPU/MPS selection are documented in the
+[S04–S05 training guide](planning_docs/SPEEDUP/S04_S05_IMPLEMENTATION_REPORT.md).
+The approved [RL plan](planning_docs/RL/RL_IMPLEMENTATION_PLAN.md) defines this phase.
+The [R06 pilot report](planning_docs/RL/R06_PILOT_REPORT.md) records the original 249,856-action
+run. The [reward experiment plan](planning_docs/REWARD/RL_REWARD_EXPERIMENT_PLAN.md) specifies the
 new reward and the comparison against that pilot. The reward and comparison
 tools and the subsequent varied-placement experiment are complete.
 
@@ -30,7 +35,7 @@ the latter initializes a network without training it. Use
 `--baseline untrained --mode deterministic` for its single greedy rollout.
 Add `--output outputs/rl/my-baseline --render` to save reports, verified engine
 replays, reward sidecars, text logs, and opening/final PNGs. Choose a new output
-directory for each run. The [R04 baseline report](RL_BASELINE_REPORT.md) records
+directory for each run. The [R04 baseline report](planning_docs/RL/RL_BASELINE_REPORT.md) records
 the measured starting point; the 200-seed `--bank final` remains for the later
 confirmation experiment.
 

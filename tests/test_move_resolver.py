@@ -112,7 +112,7 @@ def test_exhausted_and_inactive_side_are_rejected() -> None:
     assert state.snapshot() == before
     state.active_owner = Owner.DEFENDER
     before = state.snapshot()
-    with pytest.raises(IllegalAction, match="inactive_side"):
+    with pytest.raises(IllegalAction, match="not_legal"):
         resolve_move(state, Move(0, (2, 0)), 0)
     assert state.snapshot() == before
     with pytest.raises(IllegalAction, match="wrong_type"):

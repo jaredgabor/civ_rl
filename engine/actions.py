@@ -99,6 +99,14 @@ class TurnEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class PhaseEvent:
+    action_id: int
+    owner: Owner
+    turn: int
+    kind: ClassVar[EventKind] = EventKind.PHASE_CHANGED
+
+
+@dataclass(frozen=True, slots=True)
 class CaptureEvent:
     action_id: int
     city_id: int
@@ -120,6 +128,7 @@ Event: TypeAlias = (
     | DeathEvent
     | HealEvent
     | TurnEvent
+    | PhaseEvent
     | CaptureEvent
     | TerminalEvent
 )

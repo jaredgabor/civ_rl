@@ -20,13 +20,29 @@ from rl.candidates import (
     DESCRIPTOR_SIZE,
 )
 from rl.config import AgentConfig, contract_versions
+from rl.entity_env import EntityCivSiegeEnv, entity_contract_versions
+from rl.entity_network import (
+    ACTION_WIDTH,
+    ATTENTION_HEADS,
+    EXPECTED_ENTITY_PARAMETER_COUNT,
+    FEED_FORWARD_WIDTH,
+    MODEL_WIDTH,
+)
+from rl.entity_observation import (
+    MAX_CITIES,
+    MAX_TILES,
+    MAX_UNITS,
+    TOKEN_CAPACITY,
+)
+from rl.entity_policy import EntityAttentionActorCriticPolicy
 from rl.env import CivSiegeEnv
-from rl.environment_spec import EnvironmentSpec, PlacementSuite, TerrainSuite
+from rl.environment_spec import EA08Suite, EnvironmentSpec, PlacementSuite, TerrainSuite
 from rl.observation import OBSERVATION_V3_SIZE
 
 LEGACY_MLP = "legacy_mlp"
 CANDIDATE_SCORER = "candidate_scorer"
-MODEL_FAMILIES = (LEGACY_MLP, CANDIDATE_SCORER)
+ENTITY_ATTENTION_SCORER = "entity_attention_scorer"
+MODEL_FAMILIES = (LEGACY_MLP, CANDIDATE_SCORER, ENTITY_ATTENTION_SCORER)
 MODEL_VERSION = 1
 
 
@@ -36,10 +52,20 @@ def validate_model_family(model_family: str) -> str:
     return model_family
 
 
+def is_candidate_model_family(model_family: str) -> bool:
+    return model_family in (CANDIDATE_SCORER, ENTITY_ATTENTION_SCORER)
+
+
 def model_contract_versions(
     model_family: str, *, observation_version: int = 3
 ) -> dict[str, int]:
     validate_model_family(model_family)
+    if model_family == ENTITY_ATTENTION_SCORER:
+        if observation_version != 3:
+            raise ValueError(
+                "entity attention scorer requires environment observation v3"
+            )
+        return entity_contract_versions()
     if model_family == CANDIDATE_SCORER:
         if observation_version != 3:
             raise ValueError("candidate scorer requires state observation v3")
@@ -54,6 +80,7 @@ def make_environment(
     environment: EnvironmentSpec = EnvironmentSpec(),
     suite: PlacementSuite | None = None,
     terrain_suite: TerrainSuite | None = None,
+    ea08_suite: EA08Suite | None = None,
     candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
 ):
     validate_model_family(model_family)
@@ -62,7 +89,10 @@ def make_environment(
         "environment": environment,
         "suite": suite,
         "terrain_suite": terrain_suite,
+        "ea08_suite": ea08_suite,
     }
+    if model_family == ENTITY_ATTENTION_SCORER:
+        return EntityCivSiegeEnv(**kwargs, candidate_capacity=candidate_capacity)
     if model_family == CANDIDATE_SCORER:
         return CandidateCivSiegeEnv(**kwargs, candidate_capacity=candidate_capacity)
     return CivSiegeEnv(**kwargs)
@@ -75,10 +105,11 @@ def make_model(
     config: AgentConfig,
     seed: int,
     candidate_capacity: int = DEFAULT_CANDIDATE_CAPACITY,
+    device: str = "cpu",
 ) -> MaskablePPO:
     validate_model_family(model_family)
     common: dict[str, Any] = {
-        "device": "cpu",
+        "device": device,
         "seed": seed,
         "learning_rate": config.learning_rate,
         "n_steps": config.n_steps,
@@ -91,6 +122,13 @@ def make_model(
         "vf_coef": config.vf_coef,
         "max_grad_norm": config.max_grad_norm,
     }
+    if model_family == ENTITY_ATTENTION_SCORER:
+        return MaskablePPO(
+            EntityAttentionActorCriticPolicy,
+            env,
+            policy_kwargs={"candidate_capacity": candidate_capacity},
+            **common,
+        )
     if model_family == CANDIDATE_SCORER:
         return MaskablePPO(
             CandidateActorCriticPolicy,
@@ -124,6 +162,27 @@ def model_metadata(
 ) -> dict[str, Any]:
     validate_model_family(model_family)
     count = None if model is None else parameter_count(model)
+    if model_family == ENTITY_ATTENTION_SCORER:
+        if candidate_capacity != DEFAULT_CANDIDATE_CAPACITY:
+            raise ValueError("entity attention scorer requires candidate capacity 256")
+        if count is not None and count != EXPECTED_ENTITY_PARAMETER_COUNT:
+            raise ValueError("entity attention parameter count differs from v1")
+        return {
+            "family": model_family,
+            "version": MODEL_VERSION,
+            "parameter_count": count or EXPECTED_ENTITY_PARAMETER_COUNT,
+            "candidate_capacity": candidate_capacity,
+            "descriptor_size": DESCRIPTOR_SIZE,
+            "action_key_size": ACTION_KEY_SIZE,
+            "tile_capacity": MAX_TILES,
+            "unit_capacity": MAX_UNITS,
+            "city_capacity": MAX_CITIES,
+            "token_capacity": TOKEN_CAPACITY,
+            "model_width": MODEL_WIDTH,
+            "action_width": ACTION_WIDTH,
+            "feed_forward_width": FEED_FORWARD_WIDTH,
+            "attention_heads": ATTENTION_HEADS,
+        }
     if model_family == CANDIDATE_SCORER:
         if type(candidate_capacity) is not int or candidate_capacity <= 0:
             raise ValueError("candidate capacity must be a positive integer")
@@ -159,7 +218,7 @@ def model_identity_from_manifest(manifest: dict) -> tuple[str, int]:
         raise ValueError("checkpoint model metadata is unsupported")
     family = validate_model_family(metadata.get("family"))
     capacity = metadata.get("candidate_capacity")
-    if family == CANDIDATE_SCORER:
+    if is_candidate_model_family(family):
         expected = model_metadata(family, candidate_capacity=capacity)
         if metadata != expected:
             raise ValueError("checkpoint candidate model metadata is incompatible")

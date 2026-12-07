@@ -12,6 +12,7 @@ from rl.env import CivSiegeEnv
 from rl.environment_spec import (
     ACCEPTED_SUITE_DIGEST,
     ACCEPTED_TERRAIN_SUITE_DIGEST,
+    CORE_TERRAIN_PROFILES,
     MM06_COMPARISON_TERRAIN_SUITE_DIGEST,
     EnvironmentSpec,
     PlacementSuite,
@@ -131,6 +132,57 @@ def test_terrain_pool_is_reproducible_train_only_and_richly_identified(
         observed, info = second.reset(seed=71 if index == 0 else None)
         assert np.array_equal(observed, expected)
         assert info == expected_info
+
+
+def test_mountain_pool_is_reproducible_and_never_samples_other_profiles(
+    terrain_sources,
+) -> None:
+    placement, terrain_suite = terrain_sources
+    spec = EnvironmentSpec.mountain_train_pool()
+    assert EnvironmentSpec.from_dict(spec.to_dict()) == spec
+    first = CivSiegeEnv(environment=spec, suite=placement, terrain_suite=terrain_suite)
+    second = CivSiegeEnv(environment=spec, suite=placement, terrain_suite=terrain_suite)
+    trace = []
+    for index in range(80):
+        observation, info = first.reset(seed=117 if index == 0 else None)
+        assert info["split"] == "train"
+        assert info["scenario_family"] == "terrain-siege-v1"
+        assert info["terrain_profile"] == "mountains"
+        trace.append((observation, info))
+    for index, (expected_observation, expected_info) in enumerate(trace):
+        observation, info = second.reset(seed=117 if index == 0 else None)
+        assert np.array_equal(observation, expected_observation)
+        assert info == expected_info
+    with pytest.raises(ValueError, match="mountain pool"):
+        replace(spec, terrain_probability=0.75)
+
+
+def test_core_terrain_pool_rehearses_open_maps_and_excludes_mixed(
+    terrain_sources,
+) -> None:
+    placement, terrain_suite = terrain_sources
+    spec = EnvironmentSpec.core_terrain_train_pool()
+    assert EnvironmentSpec.from_dict(spec.to_dict()) == spec
+    first = CivSiegeEnv(environment=spec, suite=placement, terrain_suite=terrain_suite)
+    second = CivSiegeEnv(environment=spec, suite=placement, terrain_suite=terrain_suite)
+    trace = []
+    for index in range(160):
+        observation, info = first.reset(seed=211 if index == 0 else None)
+        trace.append((observation, info))
+    assert {info["scenario_family"] for _, info in trace} == {
+        "canonical",
+        "open-siege-placement-v1",
+        "terrain-siege-v1",
+    }
+    assert {
+        info["terrain_profile"] for _, info in trace if info["terrain_profile"]
+    } == set(CORE_TERRAIN_PROFILES)
+    for index, (expected_observation, expected_info) in enumerate(trace):
+        observation, info = second.reset(seed=211 if index == 0 else None)
+        assert np.array_equal(observation, expected_observation)
+        assert info == expected_info
+    with pytest.raises(ValueError, match="terrain pool"):
+        replace(spec, placement_probability=0.25)
 
 
 def test_fixed_terrain_invalid_reset_is_transactional(terrain_sources) -> None:

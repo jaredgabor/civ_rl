@@ -1,0 +1,51 @@
+
+Your concern is justified. Manually identifying every tactical weakness and designing a lesson for it would become a substantial project of its own. **I would treat our current tactical curriculum as a way to establish that learning works, then move toward a training system that generates its own practice and opponents.** We should eventually spend more time improving that system than managing individual scenarios.
+
+There are three complementary ways to make training more automatic.
+
+**1. Generate scenarios continuously, and automatically choose which ones deserve practice.**
+
+Instead of maintaining an ever-growing collection of map files, we can maintain a generator that samples map shapes, terrain, armies, positions, and health. Reproducible random seeds let us recreate interesting cases.
+
+A scheduler can then divide training among:
+
+- Fresh scenarios, to explore new situations.
+- Previously encountered scenarios where the model is still improving or has regressed.
+- A smaller sample of familiar scenarios, to preserve skills.
+
+We would keep a bounded collection of useful cases rather than everything ever encountered. Sampling should not simply favor the highest failure rate: that can trap training on impossible positions. It should favor cases with evidence of learning potential, while preserving broad coverage. Research approaches such as [Prioritized Level Replay](https://arxiv.org/abs/2010.03934) and [ACCEL](https://arxiv.org/abs/2203.01302) formalize versions of this idea.
+
+Your proposed tactical sequence is a sensible first approximation. Eventually, “increase practice on healing because its performance has declined” can become an automatic decision.
+
+**2. Let opponents create the tactical curriculum through self-play.**
+
+When both sides learn, one side’s improvement creates a new challenge for the other. A defender that learns to exploit scattered attackers supplies pressure to coordinate attacks, without us explicitly defining a “coordinate your attacks” lesson.
+
+For robustness, I would train against a small pool containing the current policy, older checkpoints, and a few scripted opponents. Training exclusively against the latest copy can produce cycles: strategy A beats B, B beats C, and C beats A. A diverse opponent pool helps expose those weaknesses.
+
+This is a major part of how sophisticated game agents reduce manual scenario design. AlphaStar used an automated league of competing policies, following initialization from human games. [AlphaStar’s training approach](https://deepmind.google/blog/alphastar-grandmaster-level-in-starcraft-ii-using-multi-agent-reinforcement-learning/)
+
+Self-play does have limits. It only teaches situations the players encounter, and two weak players can overlook the same tactic. Generated starting positions and occasional tactical practice remain useful. We also need fixed reference opponents: a 50% win rate against an identical copy says little about whether either player improved.
+
+**3. Use search to help discover good decisions.**
+
+Our current policy chooses an action directly from the observed position. We could instead use it to propose promising actions, simulate some continuations with the engine, and choose based on the resulting positions.
+
+That would be particularly relevant to your example of walking away from a city that can be captured immediately. A short search could recognize the winning action directly. Search results could also supply training targets so the policy gradually learns to make those decisions without as much searching.
+
+This is central to AlphaZero: self-play, a learned policy/value network, and tree search reinforce one another. It did not require humans to enumerate chess tactics. [AlphaZero paper](https://arxiv.org/abs/1712.01815)
+
+For Civ-RL, exhaustive search over an entire turn would grow quickly because units can act in any order. A limited search guided by the policy is more plausible. It would also need to respect that several successive actions belong to the same player before `EndTurn`.
+
+The famous systems did use enormous compute, but they combined it with these structural choices. OpenAI Five used large-scale PPO self-play, randomized training conditions, older opponents, and engineered rewards; its reported training amounted to about 45,000 years of simulated Dota experience. AlphaStar also used substantial infrastructure and human demonstrations. These were highly engineered learning systems, not simply larger networks trained longer. [OpenAI Five training scale](https://openai.com/index/openai-five-defeats-dota-2-world-champions/)
+
+For this project, I would aim for the following progression:
+
+1. **Establish reliable learning on small combat problems.** Use the tactical drills to understand the instability and persistent failures. This is a diagnostic milestone; we need not hand-design every future skill.
+2. **Enable learned control of both sides**, initially in simple, roughly balanced skirmishes. Represent ownership from the acting player’s perspective and make the objective observable, so a shared policy can eventually attack or defend.
+3. **Combine generated starting positions with an opponent pool.** Start with simple sampling, then automatically give more practice to weak or deteriorating areas.
+4. **Evaluate search as an improvement**, especially if direct policy learning continues to miss short tactical combinations.
+
+Evaluation can remain manageable: a small fixed regression set frequently, sampled games against reference opponents periodically, and broader unseen scenarios at milestones. We would report performance by meaningful categories—terrain, army size, objective—rather than inspect every map. Human review would concentrate on recurring failures and surprising behavior.
+
+I think a broadly capable policy for our **combat simulator** is a reasonable direction for this architecture. Playing full Civilization would add a much larger problem involving economics, research, exploration, and long-term planning. For the combat goal, the next major advance should be making the learning process more self-sustaining; a larger model alone will not remove the manual work.

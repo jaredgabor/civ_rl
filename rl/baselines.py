@@ -14,11 +14,16 @@ from sb3_contrib import MaskablePPO
 from engine.traces import INITIAL_VICTORY_TRACE
 from rl.actions import encode_action, normalize_action_id
 from rl.candidates import DEFAULT_CANDIDATE_CAPACITY, action_key
-from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.config import (
+    AgentConfig,
+    contract_versions,
+    contracts_compatible_for_entity_upgrade,
+    validate_seed,
+)
 from rl.environment_spec import EnvironmentSpec
 from rl.model import (
-    CANDIDATE_SCORER,
     LEGACY_MLP,
+    is_candidate_model_family,
     make_environment,
     make_model,
     model_contract_versions,
@@ -30,17 +35,25 @@ Observation = np.ndarray | dict[str, np.ndarray]
 
 
 @contextmanager
-def preserve_random_state():
-    """Restore all CPU RNGs touched by SB3 initialization and evaluation."""
+def preserve_random_state(*, include_mps: bool = False):
+    """Restore RNGs touched by SB3 initialization and evaluation."""
     python_state = random.getstate()
     numpy_state = np.random.get_state()
     torch_state = torch.random.get_rng_state().clone()
+    mps_state = torch.mps.get_rng_state().clone() if include_mps else None
     try:
         yield
     finally:
         random.setstate(python_state)
         np.random.set_state(numpy_state)
         torch.random.set_rng_state(torch_state)
+        if mps_state is not None:
+            torch.mps.set_rng_state(mps_state)
+
+
+def policy_uses_mps(policy: object) -> bool:
+    device = getattr(getattr(policy, "model", None), "device", None)
+    return getattr(device, "type", None) == "mps"
 
 
 @contextmanager
@@ -151,7 +164,7 @@ class UntrainedPolicy:
         value = np.asarray(action).item()
         return (
             int(value)
-            if self.model_family == CANDIDATE_SCORER
+            if is_candidate_model_family(self.model_family)
             else normalize_action_id(value)
         )
 
@@ -187,12 +200,12 @@ class ModelPolicy:
         try:
             initial_expected = (
                 model_contract_versions(model_family)
-                if model_family == CANDIDATE_SCORER
+                if is_candidate_model_family(model_family)
                 else contract_versions(observation_version=contracts["observation"])
             )
         except (KeyError, ValueError) as exc:
             raise ValueError("checkpoint contract versions are unsupported") from exc
-        if contracts != initial_expected:
+        if not contracts_compatible_for_entity_upgrade(contracts, initial_expected):
             raise ValueError("checkpoint contract versions are unsupported")
         if "environment_spec" in manifest:
             environment = EnvironmentSpec.from_dict(manifest["environment_spec"])
@@ -212,7 +225,9 @@ class ModelPolicy:
         expected_contracts = model_contract_versions(
             model_family, observation_version=environment.observation_version
         )
-        if manifest["contract_versions"] != expected_contracts:
+        if not contracts_compatible_for_entity_upgrade(
+            manifest["contract_versions"], expected_contracts
+        ):
             raise ValueError(
                 "checkpoint contract versions do not match its environment"
             )
@@ -273,6 +288,6 @@ class ModelPolicy:
         value = np.asarray(action).item()
         return (
             int(value)
-            if self.model_family == CANDIDATE_SCORER
+            if is_candidate_model_family(self.model_family)
             else normalize_action_id(value)
         )

@@ -71,6 +71,14 @@ class ExperimentBudget:
             raise ValueError("run output must be inside the experiment directory")
         return str(path.relative_to(self.root))
 
+    def initialize(self) -> dict:
+        """Materialize an empty compatible ledger before any run is claimed."""
+        with self._locked():
+            data = self._load()
+            if not self.path.exists():
+                self._save(data)
+        return self.summary()
+
     def claim(
         self,
         directory: str | Path,

@@ -1,7 +1,7 @@
 """Immutable definitions for the initial tactical ruleset."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from engine.types import UnitKind
 
@@ -51,6 +51,8 @@ class Ruleset:
     base_damage: float = 30.0
     damage_curvature: float = 25.0
     max_strength_delta: float = 40.0
+    mutual_lethal_target_survives: bool = False
+    fortification_bonus: int = 0
 
     def __post_init__(self) -> None:
         if type(self.unit_types) is not tuple or not self.unit_types:
@@ -73,6 +75,10 @@ class Ruleset:
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
+        if type(self.mutual_lethal_target_survives) is not bool:
+            raise ValueError("mutual lethal rule must be boolean")
+        if type(self.fortification_bonus) is not int or self.fortification_bonus < 0:
+            raise ValueError("fortification bonus must be a nonnegative integer")
         for name in ("base_damage", "damage_curvature", "max_strength_delta"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -93,4 +99,9 @@ STANDARD_RULES = Ruleset(
         UnitType(UnitKind.SLINGER, "Slinger", 80, 5, 15, 1, 2, False),
         UnitType(UnitKind.ARCHER, "Archer", 100, 15, 25, 2, 2, False),
     )
+)
+
+
+GENERAL_MATCH_RULES = replace(
+    STANDARD_RULES, mutual_lethal_target_survives=True, fortification_bonus=3
 )

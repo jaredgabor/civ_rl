@@ -338,13 +338,20 @@ def load_and_verify_witnesses(
 
 
 def generate_suite(
-    *, seed: int = DEFAULT_SEED, sizes: dict[str, int] | None = None
+    *,
+    seed: int = DEFAULT_SEED,
+    sizes: dict[str, int] | None = None,
+    excluded_keys: frozenset[tuple] = frozenset(),
 ) -> tuple[dict, dict, dict]:
     """Select only witnessed layouts, with exact stratified quotas and coverage."""
     if type(seed) is not int or seed < 0:
         raise ValueError("generator seed must be a nonnegative integer")
+    if type(excluded_keys) is not frozenset:
+        raise ValueError("excluded placement keys must be a frozenset")
     sizes = _validated_sizes(DEFAULT_SIZES if sizes is None else sizes)
     candidates, enumeration = enumerate_candidates()
+    excluded_candidates = sum(row.key in excluded_keys for row in candidates)
+    candidates = tuple(row for row in candidates if row.key not in excluded_keys)
     rng = random.Random(seed)
     pools = {
         stratum: [row for row in candidates if row.stratum == stratum]
@@ -444,6 +451,7 @@ def generate_suite(
         "family": FAMILY,
         "generator_version": GENERATOR_VERSION,
         "generator_seed": seed,
+        "excluded_candidates": excluded_candidates,
         "controller_version": CONTROLLER_VERSION,
         "enumeration": enumeration,
         "controller_attempts": attempts,
@@ -535,8 +543,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    parser.add_argument(
+        "--exclude-suite",
+        type=Path,
+        help="exclude every placement identity in this validated suite",
+    )
     args = parser.parse_args(argv)
-    payload, witnesses, audit = generate_suite(seed=args.seed)
+    excluded_keys = frozenset()
+    excluded_digest = None
+    if args.exclude_suite is not None:
+        excluded_suite, excluded_layouts = load_suite(args.exclude_suite)
+        excluded_digest = excluded_suite["digest"]
+        excluded_keys = frozenset(
+            placement_key(row.city, row.warriors, row.slinger)
+            for row in excluded_layouts
+        )
+    payload, witnesses, audit = generate_suite(
+        seed=args.seed, excluded_keys=excluded_keys
+    )
+    audit["exclusion"] = {
+        "suite_path": None
+        if args.exclude_suite is None
+        else str(args.exclude_suite.resolve()),
+        "suite_digest": excluded_digest,
+        "placement_keys": len(excluded_keys),
+        "excluded_candidates": audit["excluded_candidates"],
+    }
     save_proposal(args.output, payload, witnesses, audit)
     print(
         json.dumps(

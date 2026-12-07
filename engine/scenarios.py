@@ -19,17 +19,19 @@ class UnitPlacement:
     owner: Owner
     kind: UnitKind
     position: Coordinate
+    hp: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class CityPlacement:
     owner: Owner
     position: Coordinate
+    hp: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ScenarioSpec:
-    """Static episode setup; v1 has one passive defender city and no walls."""
+    """Static episode setup with one defender city and optional defender units."""
 
     name: str
     version: int
@@ -64,6 +66,10 @@ class ScenarioSpec:
             raise ValueError("v1 city must belong to the defender")
         if not any(unit.owner == Owner.ATTACKER for unit in self.units):
             raise ValueError("scenario needs at least one attacker")
+        if self.version < 2 and any(
+            placement.hp is not None for placement in (*self.units, *self.cities)
+        ):
+            raise ValueError("injured scenario openings require version 2 or later")
         if self.terrain is not None and (
             type(self.terrain) is not tuple
             or any(type(row) is not tuple for row in self.terrain)
@@ -89,9 +95,21 @@ class ScenarioSpec:
         units = UnitStates(max(1, len(self.units)), self.rules)
         cities = CityStates(max(1, len(self.cities)), self.rules)
         for placement in self.units:
-            units.spawn(placement.owner, placement.kind, placement.position)
+            unit_id = units.spawn(placement.owner, placement.kind, placement.position)
+            if placement.hp is not None:
+                maximum = self.rules.unit(placement.kind).max_hp
+                if type(placement.hp) is not int or not 1 <= placement.hp <= maximum:
+                    raise ValueError("initial unit HP must be in [1, max HP]")
+                units.damage(unit_id, maximum - placement.hp)
         for placement in self.cities:
-            cities.spawn(placement.owner, placement.position)
+            city_id = cities.spawn(placement.owner, placement.position)
+            if placement.hp is not None:
+                if (
+                    type(placement.hp) is not int
+                    or not 0 <= placement.hp <= self.rules.city_max_hp
+                ):
+                    raise ValueError("initial city HP must be in [0, max HP]")
+                cities.damage(city_id, self.rules.city_max_hp - placement.hp)
         return GameState(
             hex_map,
             units,

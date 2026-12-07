@@ -55,7 +55,15 @@ def summarize_trace(trace: ScriptedTrace, seed: int = 7) -> dict:
             "turn": snap.turn,
             "turn_limit": snap.turn_limit,
             "outcome": None if snap.outcome is None else snap.outcome.value,
-            "units": [jsonable(asdict(unit)) for unit in snap.units],
+            # The v1 golden schema predates optional fortification state.
+            "units": [
+                {
+                    key: value
+                    for key, value in jsonable(asdict(unit)).items()
+                    if key != "fortified"
+                }
+                for unit in snap.units
+            ],
             "cities": [jsonable(asdict(city)) for city in snap.cities],
         },
     }

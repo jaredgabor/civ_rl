@@ -38,6 +38,9 @@ class Outcome(str, Enum):
     CITY_CAPTURED = "city_captured"
     ATTACKERS_DESTROYED = "attackers_destroyed"
     TURN_LIMIT = "turn_limit"
+    ATTACKER_WIN = "attacker_win"
+    DEFENDER_WIN = "defender_win"
+    DRAW = "draw"
 
 
 class ActionKind(str, Enum):
@@ -53,5 +56,6 @@ class EventKind(str, Enum):
     DIED = "died"
     HEALED = "healed"
     TURN_ADVANCED = "turn_advanced"
+    PHASE_CHANGED = "phase_changed"
     CAPTURED = "captured"
     TERMINATED = "terminated"

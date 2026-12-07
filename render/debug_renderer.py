@@ -288,27 +288,37 @@ class DebugRenderer(HexMapRenderer):
             if scene.outcome is None
             else ("#86efac" if scene.outcome == Outcome.CITY_CAPTURED else "#fca5a5")
         )
-        label(0.97, "CIV-RL  /  SIEGE", size=12, color="#93c5fd", bold=True)
+        mode = (
+            "COMBAT"
+            if not scene.cities
+            else "CITY RACE"
+            if len(scene.cities) == 2
+            else "SIEGE"
+        )
+        label(0.97, f"CIV-RL  /  {mode}", size=12, color="#93c5fd", bold=True)
         label(0.88, f"Turn {scene.turn} / {scene.turn_limit}", size=11, bold=True)
         label(0.82, f"Active: {scene.active_owner.name.title()}")
         label(0.76, f"Status: {status}", color=status_color, bold=True)
-        city = scene.cities[0] if scene.cities else None
-        if city is not None:
+        for index, city in enumerate(scene.cities[:2]):
             city_state = "Captured" if not city.active else "Active"
-            label(0.67, f"City C{city.id}: {city.hp}/{city.max_hp} HP", bold=True)
-            label(0.62, city_state, size=9, color="#cbd5e1")
+            label(
+                0.70 - 0.07 * index,
+                f"City C{city.id}: {city.hp}/{city.max_hp} HP",
+                bold=True,
+            )
+            label(0.66 - 0.07 * index, city_state, size=9, color="#cbd5e1")
 
-        label(0.54, "UNIT DETAIL (DISPLAY ONLY)", size=9, color="#93c5fd", bold=True)
+        label(0.51, "UNIT DETAIL (DISPLAY ONLY)", size=9, color="#93c5fd", bold=True)
         if selected is None:
-            label(0.50, "None", size=9)
+            label(0.47, "None", size=9)
         else:
             label(
-                0.50,
+                0.47,
                 f"U{selected.id} {selected.kind.name.title()} / {selected.owner.name.title()}",
                 size=9,
             )
             label(
-                0.45,
+                0.42,
                 f"HP {selected.hp}/{selected.max_hp}   MP {selected.movement_remaining}",
                 size=9,
             )
@@ -320,17 +330,19 @@ class DebugRenderer(HexMapRenderer):
                     if selected.attacked
                     else "Moved"
                     if selected.moved
+                    else "Fortified"
+                    if selected.fortified
                     else "Ready"
                 )
             )
             label(
-                0.40, activity, size=9, color="#fcd34d" if selected.alive else "#fca5a5"
+                0.37, activity, size=9, color="#fcd34d" if selected.alive else "#fca5a5"
             )
 
-        label(0.33, "LAST ACTION", size=9, color="#93c5fd", bold=True)
+        label(0.30, "LAST ACTION", size=9, color="#93c5fd", bold=True)
         action_text = "None" if last_action is None else format_action(last_action)
-        label(0.29, textwrap.fill(action_text, width=31), size=8)
-        label(0.21, "EVENTS", size=9, color="#93c5fd", bold=True)
+        label(0.26, textwrap.fill(action_text, width=31), size=8)
+        label(0.18, "EVENTS", size=9, color="#93c5fd", bold=True)
         if events:
             summaries = [
                 format_event(event).split("] ", 1)[-1] for event in events[-3:]
@@ -344,4 +356,4 @@ class DebugRenderer(HexMapRenderer):
                 if scene.last_event_repr is None
                 else textwrap.fill(scene.last_event_repr, width=29)
             )
-        label(0.17, event_text, size=8)
+        label(0.14, event_text, size=8)

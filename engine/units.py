@@ -20,6 +20,7 @@ class UnitView:
     moved: bool
     attacked: bool
     alive: bool
+    fortified: bool = False
 
 
 class UnitStates:
@@ -40,6 +41,7 @@ class UnitStates:
         self.unit_alive = np.zeros(max_units, dtype=np.bool_)
         self.unit_moved = np.zeros(max_units, dtype=np.bool_)
         self.unit_attacked = np.zeros(max_units, dtype=np.bool_)
+        self.unit_fortified = np.zeros(max_units, dtype=np.bool_)
 
     def _check_id(self, unit_id: int) -> None:
         if type(unit_id) is not int or not 0 <= unit_id < self.count:
@@ -88,6 +90,7 @@ class UnitStates:
             moved=bool(self.unit_moved[unit_id]),
             attacked=bool(self.unit_attacked[unit_id]),
             alive=bool(self.unit_alive[unit_id]),
+            fortified=bool(self.unit_fortified[unit_id]),
         )
 
     def snapshot(self) -> tuple[UnitView, ...]:
@@ -108,6 +111,7 @@ class UnitStates:
         self.unit_hp[unit_id] = 0
         self.unit_movement_remaining[unit_id] = 0
         self.unit_alive[unit_id] = False
+        self.unit_fortified[unit_id] = False
 
     def damage(self, unit_id: int, amount: int) -> int:
         self._check_id(unit_id)
@@ -153,6 +157,7 @@ class UnitStates:
             "unit_alive",
             "unit_moved",
             "unit_attacked",
+            "unit_fortified",
         ):
             getattr(duplicate, name)[:] = getattr(self, name)
         return duplicate

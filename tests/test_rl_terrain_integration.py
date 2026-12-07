@@ -25,10 +25,14 @@ from rl.placement_evaluate import (
     EvaluationCase,
     ReferenceControllerPolicy,
     build_cases,
+    build_terrain_profile_cases,
+    build_terrain_profiles_cases,
     cases_digest,
     evaluate_cases,
+    mountain_selection_score,
     save_placement_report,
     terrain_selection_score,
+    terrain_subset_selection_score,
 )
 from rl.placement_suite import enumerate_candidates
 from rl.placements import make_placement
@@ -119,6 +123,84 @@ def test_step2_case_banks_are_stable_and_have_frozen_sizes() -> None:
     assert not {case.sampling_seed for case in validation} & {
         case.sampling_seed for case in final
     }
+
+
+def test_mountain_cases_filter_existing_bank_without_changing_identities() -> None:
+    placement, terrain = _sources(full_placement=True)
+    mountain_row = replace(
+        terrain.layouts[-1],
+        layout_id="fixture-validation-mountains",
+        profile="mountains",
+    )
+    terrain = replace(terrain, layouts=terrain.layouts + (mountain_row,))
+    all_cases = build_cases(placement, "terrain_validation", terrain)
+    mountain_cases = build_terrain_profile_cases(
+        placement, "terrain_validation", terrain, "mountains"
+    )
+    expected = tuple(
+        case for case in all_cases if case.layout_id == mountain_row.layout_id
+    )
+    assert mountain_cases == expected
+    assert len(mountain_cases) == 3
+    report = evaluate_cases(
+        ReferenceControllerPolicy(),
+        placement,
+        mountain_cases,
+        terrain_suite=terrain,
+    )
+    score = mountain_selection_score(report)
+    assert score[:2] == (1.0, 1.0)
+    assert score[2:] == (
+        -report.summary["stochastic"]["mean_capture_turn"],
+        -report.summary["stochastic"]["mean_capture_actions"],
+    )
+    with pytest.raises(ValueError, match="unexpected profiles"):
+        mountain_selection_score(
+            evaluate_cases(
+                ReferenceControllerPolicy(),
+                placement,
+                build_cases(placement, "terrain_validation", terrain)[:3],
+                terrain_suite=terrain,
+            )
+        )
+
+
+def test_core_terrain_cases_filter_existing_bank_without_changing_identities() -> None:
+    placement, terrain = _sources(full_placement=True)
+    validation = terrain.layouts[-1]
+    extra = tuple(
+        replace(
+            validation,
+            layout_id=f"fixture-validation-{profile}",
+            profile=profile,
+        )
+        for profile in ("mountains", "rivers", "mixed")
+    )
+    terrain = replace(terrain, layouts=terrain.layouts + extra)
+    all_cases = build_cases(placement, "terrain_validation", terrain)
+    core_cases = build_terrain_profiles_cases(
+        placement,
+        "terrain_validation",
+        terrain,
+        ("hills", "mountains", "rivers"),
+    )
+    core_layout_ids = {
+        layout.layout_id
+        for layout in terrain.layouts
+        if layout.split == "validation" and layout.profile != "mixed"
+    }
+    assert core_cases == tuple(
+        case for case in all_cases if case.layout_id in core_layout_ids
+    )
+    report = evaluate_cases(
+        ReferenceControllerPolicy(),
+        placement,
+        core_cases,
+        terrain_suite=terrain,
+    )
+    assert terrain_subset_selection_score(report, ("hills", "mountains", "rivers"))[
+        :2
+    ] == (1.0, 1.0)
 
 
 def test_terrain_report_clusters_modes_and_retention_gates_dominate(tmp_path) -> None:

@@ -8,7 +8,6 @@ import platform
 import subprocess
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
-from importlib.metadata import version
 from pathlib import Path
 from statistics import fmean
 from time import perf_counter
@@ -26,6 +25,7 @@ from rl.baselines import (
     RandomLegalPolicy,
     UntrainedPolicy,
     cpu_threads,
+    policy_uses_mps,
     preserve_random_state,
     seed_sampling,
 )
@@ -35,7 +35,9 @@ from rl.candidates import (
     action_key,
     audit_candidate_steps,
 )
-from rl.config import MAX_LEGAL_ACTIONS, AgentConfig, validate_seed
+from rl.config import EVALUATION_ACTION_LIMIT, AgentConfig, validate_seed
+from rl.entity_env import EntityCivSiegeEnv
+from rl.entity_observation import audit_entity_candidate_steps
 from rl.environment_spec import EnvironmentSpec, PlacementSuite, TerrainSuite
 from rl.evaluate import typed_action_kind, wilson_interval
 from rl.experiment import ExperimentBudget
@@ -43,10 +45,12 @@ from rl.model import (
     CANDIDATE_SCORER,
     LEGACY_MLP,
     MODEL_FAMILIES,
+    is_candidate_model_family,
     make_environment,
     model_contract_versions,
 )
 from rl.placement_controller import verify_placement_win
+from rl.provenance import package_version
 from rl.rewards import reward_parameters
 from rl.terrain_controller import verify_terrain_win
 from rl.terrain_layouts import PROFILES, TerrainLayout
@@ -166,6 +170,45 @@ def build_cases(
                 )
             )
     return tuple(result)
+
+
+def build_terrain_profile_cases(
+    suite: PlacementSuite,
+    bank: str,
+    terrain_suite: TerrainSuite,
+    profile: str,
+) -> tuple[EvaluationCase, ...]:
+    """Filter an existing terrain bank without changing its case identities."""
+    return build_terrain_profiles_cases(suite, bank, terrain_suite, (profile,))
+
+
+def build_terrain_profiles_cases(
+    suite: PlacementSuite,
+    bank: str,
+    terrain_suite: TerrainSuite,
+    profiles: tuple[str, ...],
+) -> tuple[EvaluationCase, ...]:
+    """Filter an existing terrain bank to profiles without changing identities."""
+    if not bank.startswith("terrain"):
+        raise ValueError("terrain profile filtering requires a terrain bank")
+    if not profiles or len(set(profiles)) != len(profiles):
+        raise ValueError("terrain profiles must be nonempty and unique")
+    if any(profile not in PROFILES for profile in profiles):
+        raise ValueError("unknown terrain profile")
+    split = BANKS[bank][0]
+    layout_ids = {
+        row.layout_id
+        for profile in profiles
+        for row in terrain_suite.for_profile(split, profile)
+    }
+    cases = tuple(
+        case
+        for case in build_cases(suite, bank, terrain_suite)
+        if case.layout_id in layout_ids
+    )
+    if not cases:
+        raise ValueError("terrain profile has no cases in the selected bank")
+    return cases
 
 
 def cases_digest(cases: tuple[EvaluationCase, ...]) -> str:
@@ -362,7 +405,7 @@ class PlacementReport:
     def to_dict(self) -> dict:
         return {
             "evaluation_version": REPORT_VERSION
-            if self.model_family == CANDIDATE_SCORER
+            if is_candidate_model_family(self.model_family)
             else 5,
             "case_bank_version": CASE_BANK_VERSION,
             "environment_spec_version": EnvironmentSpec().version,
@@ -371,7 +414,7 @@ class PlacementReport:
             ),
             "model_family": self.model_family,
             "candidate_capacity": self.candidate_capacity
-            if self.model_family == CANDIDATE_SCORER
+            if is_candidate_model_family(self.model_family)
             else None,
             "suite_digest": self.suite_digest,
             "terrain_suite_digest": self.suite_digest
@@ -458,11 +501,37 @@ def terrain_selection_score(
     )
 
 
+def terrain_subset_selection_score(
+    terrain: PlacementReport, profiles: tuple[str, ...]
+) -> tuple:
+    """Rank a terrain subset directly, without making retention a selection gate."""
+    if terrain.bank != "terrain_validation" or not terrain.episodes:
+        raise ValueError("terrain-subset selection requires validation episodes")
+    if {row["terrain_profile"] for row in terrain.episodes} != set(profiles):
+        raise ValueError("terrain-subset selection received unexpected profiles")
+    summary = terrain.summary
+    turns = summary["stochastic"]["mean_capture_turn"]
+    actions = summary["stochastic"]["mean_capture_actions"]
+    return (
+        summary["deterministic"]["capture_rate"],
+        summary["stochastic"]["capture_rate"],
+        -math.inf if turns is None else -turns,
+        -math.inf if actions is None else -actions,
+    )
+
+
+def mountain_selection_score(terrain: PlacementReport) -> tuple:
+    """Rank mountain learning directly, without making retention a selection gate."""
+    return terrain_subset_selection_score(terrain, ("mountains",))
+
+
 def audit_candidate_sidecar(record: ReplayRecord, sidecar: dict) -> None:
     """Rebuild every saved candidate list from standalone replay state."""
-    if sidecar.get("model_family") != CANDIDATE_SCORER:
-        return
-    audit_candidate_steps(record, sidecar.get("steps"))
+    family = sidecar.get("model_family")
+    if family == CANDIDATE_SCORER:
+        audit_candidate_steps(record, sidecar.get("steps"))
+    elif is_candidate_model_family(family):
+        audit_entity_candidate_steps(record, sidecar.get("steps"))
 
 
 def evaluate_cases(
@@ -517,7 +586,9 @@ def evaluate_cases(
         )
     else:
         environment = (
-            EnvironmentSpec() if split == "canonical" else EnvironmentSpec.fixed(split)
+            EnvironmentSpec()
+            if split == "canonical"
+            else EnvironmentSpec.fixed(split, suite_digest=suite.digest)
         )
     env = make_environment(
         model_family,
@@ -530,7 +601,10 @@ def evaluate_cases(
     episodes, replays, sidecars = [], {}, {}
     started = perf_counter()
     try:
-        with preserve_random_state(), cpu_threads(config.torch_threads):
+        with (
+            preserve_random_state(include_mps=policy_uses_mps(policy)),
+            cpu_threads(config.torch_threads),
+        ):
             for case in cases:
                 seed_sampling(case.sampling_seed)
                 rng = np.random.default_rng(case.sampling_seed)
@@ -552,7 +626,7 @@ def evaluate_cases(
                     kind: 0 for kind in ("move", "melee", "ranged", "end_turn")
                 }
                 reached_zero = False
-                for step in range(MAX_LEGAL_ACTIONS):
+                for step in range(EVALUATION_ACTION_LIMIT):
                     mask = env.action_masks()
                     policy_observation = (
                         {key: value.copy() for key, value in observation.items()}
@@ -568,7 +642,7 @@ def evaluate_cases(
                     )
                     selected_index = (
                         int(selected)
-                        if model_family == CANDIDATE_SCORER
+                        if is_candidate_model_family(model_family)
                         else normalize_action_id(selected)
                     )
                     if not 0 <= selected_index < len(mask) or not mask[selected_index]:
@@ -604,6 +678,16 @@ def evaluate_cases(
                     )
                     if truncated or info["invalid_action"]:
                         raise RuntimeError("invalid or truncated evaluation step")
+                    if isinstance(env, EntityCivSiegeEnv):
+                        action_audits[-1].update(
+                            defender_phase_actions=[
+                                encode_typed_action(action)
+                                for action in info["defender_phase_actions"]
+                            ],
+                            defender_phase_damage_to_attackers=info[
+                                "defender_phase_damage_to_attackers"
+                            ],
+                        )
                     reached_zero |= bool(info["city_active"] and info["city_hp"] == 0)
                     rewards.append(
                         (reward, info["task_reward"], info["shaping_reward"])
@@ -698,7 +782,7 @@ def evaluate_cases(
                     replays[key] = record
                     sidecars[key] = {
                         "sidecar_version": SIDECAR_VERSION
-                        if model_family == CANDIDATE_SCORER
+                        if is_candidate_model_family(model_family)
                         else 4,
                         "case": asdict(case),
                         "suite_digest": episode["suite_digest"],
@@ -710,7 +794,7 @@ def evaluate_cases(
                         ),
                         "model_family": model_family,
                         "candidate_capacity": candidate_capacity
-                        if model_family == CANDIDATE_SCORER
+                        if is_candidate_model_family(model_family)
                         else None,
                         "checkpoint_sha256": getattr(
                             policy, "checkpoint_identity", None
@@ -786,7 +870,7 @@ def save_placement_report(report: PlacementReport, directory: str | Path) -> Pat
         "uv_lock_sha256": hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest(),
         "python": platform.python_version(),
         "packages": {
-            name: version(name)
+            name: package_version(name)
             for name in (
                 "numpy",
                 "gymnasium",

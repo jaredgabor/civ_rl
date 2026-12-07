@@ -12,7 +12,7 @@ from rl.actions import END_TURN_ID, encode_action
 from rl.config import AgentConfig
 from rl.env import CivSiegeEnv
 from rl.observation import encode_observation
-from rl.rewards import terminal_score, transition_reward
+from rl.rewards import reward_parameters, terminal_score, transition_reward
 
 
 def terminal(*, outcome: Outcome, turn: int = 20, city_hp: int = 100):
@@ -39,7 +39,7 @@ def test_outcome_priority_and_deadline_damage() -> None:
     )
 
 
-def test_turn_priority_outweighs_action_tie_break() -> None:
+def test_capture_reward_uses_turn_but_not_action_count() -> None:
     config = AgentConfig()
     for turn in range(1, 20):
         early = terminal_score(
@@ -53,9 +53,10 @@ def test_turn_priority_outweighs_action_tie_break() -> None:
             terminal(outcome=Outcome.CITY_CAPTURED, turn=turn), 20, config
         )
         slow = terminal_score(
-            terminal(outcome=Outcome.CITY_CAPTURED, turn=turn), 30, config
+            terminal(outcome=Outcome.CITY_CAPTURED, turn=turn), 1_000, config
         )
-        assert quick > slow
+        assert quick == slow
+    assert "capture_action_bonus" not in reward_parameters(config)
 
 
 @pytest.mark.parametrize("preset", ["legacy", "turn-damage-v2"])
@@ -64,14 +65,14 @@ def test_terminal_task_discount_and_legacy_control(preset: str) -> None:
     before = make_initial_siege().snapshot()
     after = terminal(outcome=Outcome.TURN_LIMIT)
     short = transition_reward(before, after, config, action_count=20)
-    long = transition_reward(before, after, config, action_count=140)
+    long = transition_reward(before, after, config, action_count=1_000)
     assert short.task == pytest.approx(-1 if preset == "legacy" else -(0.99**-19))
-    assert long.task == pytest.approx(-1 if preset == "legacy" else -(0.99**-139))
+    assert long.task == pytest.approx(-1 if preset == "legacy" else -(0.99**-999))
     if preset == "legacy":
-        assert 0.99**19 * short.task != pytest.approx(0.99**139 * long.task)
+        assert 0.99**19 * short.task != pytest.approx(0.99**999 * long.task)
     else:
         assert 0.99**19 * short.task == pytest.approx(-1)
-        assert 0.99**139 * long.task == pytest.approx(-1)
+        assert 0.99**999 * long.task == pytest.approx(-1)
 
 
 def test_deadline_uses_city_hp_after_healing() -> None:
@@ -89,9 +90,11 @@ def test_deadline_uses_city_hp_after_healing() -> None:
 
 def test_action_count_input_and_invalid_request_do_not_change_counter() -> None:
     game = make_initial_siege()
-    for count in (-1, 141, True, 1.5):
+    for count in (-1, True, 1.5):
         with pytest.raises(ValueError, match="action_count"):
             encode_observation(game.snapshot(), count)
+    assert encode_observation(game.snapshot(), 141)[35] == 1.0
+    assert encode_observation(game.snapshot(), 1_000)[35] == 1.0
     env = CivSiegeEnv()
     opening, _ = env.reset(seed=0)
     denied, _, _, _, info = env.step(0)

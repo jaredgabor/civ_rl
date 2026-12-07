@@ -20,7 +20,7 @@ from rl.candidates import (
     CandidateSnapshot,
     build_candidate_snapshot,
 )
-from rl.config import CONFIG_VERSION, MAX_LEGAL_ACTIONS, REWARD_VERSION
+from rl.config import CONFIG_VERSION, REWARD_VERSION
 from rl.env import CivSiegeEnv
 from rl.observation import OBSERVATION_V3_SIZE, encode_observation
 from rl.rewards import transition_reward
@@ -90,6 +90,10 @@ class CandidateCivSiegeEnv(CivSiegeEnv):
             f"candidate-episode-{self._episode_serial}:"
             f"{layout_id}:engine-seed-{self.game.seed}"
         )
+
+    def _reset_observation(self) -> np.ndarray:
+        """The candidate reset installs and returns its Dict after base reset."""
+        return np.empty(0, dtype=np.float32)
 
     def _build_candidates(self) -> CandidateSnapshot:
         snapshot = build_candidate_snapshot(
@@ -199,6 +203,13 @@ class CandidateCivSiegeEnv(CivSiegeEnv):
             raise ValueError("stale candidate decision digest")
         return self.step(action)
 
+    def _after_selected_action(self, action) -> tuple:
+        """Allow a scripted opponent to finish before the next agent decision."""
+        return ()
+
+    def _reward_action_count(self) -> int:
+        return len(self.game.actions)
+
     def step(self, action: int):
         self._require_reset()
         if self.game.state.outcome is not None:
@@ -227,12 +238,16 @@ class CandidateCivSiegeEnv(CivSiegeEnv):
         prior_last_action, prior_last_events = self._last_action, self._last_events
         try:
             events = self.game.apply(decoded)
-            self._last_action, self._last_events = decoded, events
+            phase_events = self._after_selected_action(decoded)
+            self._last_action, self._last_events = decoded, (*events, *phase_events)
             after = self.game.snapshot()
-            count = len(self.game.actions)
-            reward = transition_reward(before, after, self.config, action_count=count)
-            if count > MAX_LEGAL_ACTIONS:
-                raise RuntimeError("legal episode exceeded the 140-action bound")
+            reward = transition_reward(
+                before,
+                after,
+                self.config,
+                action_count=self._reward_action_count(),
+                rules=self.game.scenario.rules,
+            )
             self._candidate_snapshot = self._build_candidates()
         except BaseException:
             self.game.state = prior_state

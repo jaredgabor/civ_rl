@@ -5,7 +5,13 @@ from dataclasses import replace
 
 import pytest
 
-from rl.config import AgentConfig, contract_versions, validate_seed
+from rl.config import (
+    EVALUATION_ACTION_LIMIT,
+    AgentConfig,
+    contract_versions,
+    contracts_compatible_for_reward_upgrade,
+    validate_seed,
+)
 
 
 def test_config_round_trip_and_contract_versions() -> None:
@@ -15,8 +21,14 @@ def test_config_round_trip_and_contract_versions() -> None:
         "config": 2,
         "observation": 3,
         "action": 1,
-        "reward": 2,
+        "reward": 3,
     }
+    assert EVALUATION_ACTION_LIMIT == 1_000
+    historical = {**contract_versions(), "reward": 2}
+    assert contracts_compatible_for_reward_upgrade(historical, contract_versions())
+    assert not contracts_compatible_for_reward_upgrade(
+        {**historical, "action": 0}, contract_versions()
+    )
 
 
 @pytest.mark.parametrize(
