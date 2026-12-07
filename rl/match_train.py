@@ -31,6 +31,7 @@ from rl.match_scenarios import (
     DEFAULT_CONFIG,
     GeneratorConfig,
     load_validation_bank,
+    validation_fingerprints,
 )
 from rl.match_training_env import GeneratedMatchEnv, validate_mixture
 
@@ -76,6 +77,7 @@ def _make_worker(
     excluded: frozenset[str],
     action_limit: int,
     opponent_pool: Path | None = None,
+    attacker_probability: float = 0.5,
 ):
     return Monitor(
         GeneratedMatchEnv(
@@ -86,6 +88,7 @@ def _make_worker(
             validation_fingerprints=excluded,
             action_limit=action_limit,
             opponent_pool=opponent_pool,
+            attacker_probability=attacker_probability,
         )
     )
 
@@ -110,8 +113,11 @@ class TrainSettings:
     env_mode: str = "subproc"
     device: str = "cpu"
     max_seconds: float | None = None
+    attacker_probability: float = 0.5
 
     def validate(self) -> None:
+        if not 0.0 <= self.attacker_probability <= 1.0:
+            raise ValueError("attacker probability must be between 0 and 1")
         rollout = self.n_envs * self.n_steps
         if (
             type(self.steps) is not int
@@ -261,7 +267,9 @@ def _source_spec(
     settings.validate()
     config = GeneratorConfig.load(config_path)
     bank, cases = load_validation_bank(bank_path, config)
-    excluded = frozenset(case.fingerprint for case in cases)
+    excluded = validation_fingerprints(cases)
+    if not mixture.keys() <= {case.family for case in cases}:
+        raise ValueError("validation bank lacks a training family")
     payload = {
         "version": RUN_VERSION,
         "stage": (
@@ -309,6 +317,7 @@ def _make_vec(
             excluded,
             settings.action_limit,
             opponent_pool,
+            settings.attacker_probability,
         )
         for rank in range(settings.n_envs)
     ]
@@ -453,6 +462,7 @@ def train(
     if resume:
         manifest = json.loads((output / "manifest.json").read_text())
         previous_settings = dict(manifest["settings"])
+        previous_settings.setdefault("attacker_probability", 0.5)
         previous_settings["steps"] = settings.steps
         previous_settings["max_seconds"] = settings.max_seconds
         expected = {**spec, "settings": {**asdict(settings)}}
@@ -650,6 +660,7 @@ def main() -> int:
     parser.add_argument("--env-mode", choices=("dummy", "subproc"), default="subproc")
     parser.add_argument("--max-seconds", type=float)
     parser.add_argument("--action-limit", type=int, default=1000)
+    parser.add_argument("--attacker-probability", type=float, default=0.5)
     args = parser.parse_args()
     if args.status:
         print((args.output / "manifest.json").read_text())
@@ -676,6 +687,7 @@ def main() -> int:
             env_mode=args.env_mode,
             max_seconds=args.max_seconds,
             action_limit=args.action_limit,
+            attacker_probability=args.attacker_probability,
         )
         result = train(
             seed=args.seed,

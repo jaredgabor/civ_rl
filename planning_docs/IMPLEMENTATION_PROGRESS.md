@@ -1,5 +1,20 @@
 # Civ-RL implementation progress
 
+Attacker-biased pursuit continuation is ready. The new
+`--attacker-probability 0.9` option gives the learner the three-unit role in
+90% of training episodes in expectation. Validation still covers both seats.
+The launch uses the final pursuit checkpoint and the original frozen pool.
+Verified 12 focused tests, repository Ruff checks, and a 16-decision
+subprocess smoke with the actual parent checkpoint and new setting.
+
+3-vs-2 pursuit setup complete. The new pursuit family reuses the existing
+survival objective and carries over 24 held-out terrain layouts in a separate
+v3 bank. Both objective variants of held-out layouts are excluded from the
+training stream. Parent self-play on four layouts produced 31 survival wins
+and one attacker elimination across both seats. All 40 focused tests, Ruff
+lint and format checks, and a 16-decision trainer smoke passed. The
+49,152-decision pilot is ready to launch from the mixed-terrain plan.
+
 Current milestone: self-play experiments — SP09 pilot assessed; no policy promoted.
 
 | Ticket | Status | Validation | Decision or note |

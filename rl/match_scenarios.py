@@ -28,6 +28,9 @@ FAMILIES = (
     "siege",
     "city_race",
 )
+PURSUIT_FAMILY = "pursuit_3v2"
+SUPPORTED_FAMILIES = (*FAMILIES, PURSUIT_FAMILY)
+PURSUIT_BANK_VERSION = 3
 DEFAULT_CONFIG = (
     Path(__file__).resolve().parents[1]
     / "training_resources/general_combat/generator-v1.json"
@@ -35,6 +38,7 @@ DEFAULT_CONFIG = (
 DEFAULT_BANK = DEFAULT_CONFIG.with_name("validation-bank-v1.json")
 TERRAIN_CONFIG = DEFAULT_CONFIG.with_name("generator-terrain-v2.json")
 TERRAIN_BANK = DEFAULT_CONFIG.with_name("terrain-validation-bank-v2.json")
+PURSUIT_BANK = DEFAULT_CONFIG.with_name("pursuit-3v2-validation-bank-v3.json")
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,22 +286,43 @@ def layout_fingerprint(spec: MatchSpec) -> str:
     return hashlib.sha256(canonical_json(payload).encode()).hexdigest()
 
 
+def validation_fingerprints(cases: tuple[MatchCase, ...]) -> frozenset[str]:
+    excluded = {case.fingerprint for case in cases}
+    for case in cases:
+        if case.family in ("elimination_3v2", PURSUIT_FAMILY):
+            other = (
+                ObjectiveKind.ELIMINATE
+                if case.family == PURSUIT_FAMILY
+                else ObjectiveKind.SURVIVE
+            )
+            spec = replace(
+                case.spec, objectives=(case.spec.objectives[0], TeamObjective(other))
+            )
+            excluded.add(layout_fingerprint(spec))
+    return frozenset(excluded)
+
+
 def _make_spec(
     family: str, width: int, height: int, rng: random.Random, case_id: str
 ) -> MatchSpec:
     positions = _all_positions(width, height)
     interior = _interior(width, height)
     cities: tuple[CityPlacement, ...] = ()
-    if family in ("elimination_3v3", "elimination_3v2", "pursuit_3v1"):
+    if family in ("elimination_3v3", "elimination_3v2", "pursuit_3v1", PURSUIT_FAMILY):
         a_anchor, b_anchor = _two_anchors(positions, positions, rng)
         available = set(positions)
         a_count = 3
-        b_count = {"elimination_3v3": 3, "elimination_3v2": 2, "pursuit_3v1": 1}[family]
+        b_count = {
+            "elimination_3v3": 3,
+            "elimination_3v2": 2,
+            "pursuit_3v1": 1,
+            PURSUIT_FAMILY: 2,
+        }[family]
         objectives = (
             TeamObjective(ObjectiveKind.ELIMINATE),
             TeamObjective(
                 ObjectiveKind.SURVIVE
-                if family == "pursuit_3v1"
+                if family in ("pursuit_3v1", PURSUIT_FAMILY)
                 else ObjectiveKind.ELIMINATE
             ),
         )
@@ -351,8 +376,18 @@ def _make_spec(
 
 def validate_case(case: MatchCase) -> None:
     spec = case.spec
-    if case.family not in FAMILIES or case.fingerprint != layout_fingerprint(spec):
+    if case.family not in SUPPORTED_FAMILIES or case.fingerprint != layout_fingerprint(
+        spec
+    ):
         raise ValueError("case family or fingerprint differs from its layout")
+    if case.family == PURSUIT_FAMILY and (
+        spec.cities
+        or spec.turn_limit != 20
+        or tuple(sum(u.owner == owner for u in spec.units) for owner in Owner) != (3, 2)
+        or tuple(obj.kind for obj in spec.objectives)
+        != (ObjectiveKind.ELIMINATE, ObjectiveKind.SURVIVE)
+    ):
+        raise ValueError("invalid 3v2 pursuit roster or objectives")
     if any(
         not (
             0 < city.position[0] < spec.height - 1
@@ -454,7 +489,7 @@ def generate_case(
     excluded: set[str] | frozenset[str] = frozenset(),
 ) -> MatchCase:
     if (
-        family not in FAMILIES
+        family not in SUPPORTED_FAMILIES
         or type(index) is not int
         or index < 0
         or type(stream_seed) is not int
@@ -621,6 +656,39 @@ def build_validation_bank(config: GeneratorConfig) -> dict:
     return payload
 
 
+def build_pursuit_bank(config: GeneratorConfig) -> dict:
+    """Carry over held-out terrain layouts with the new defender objective."""
+    source, cases = load_validation_bank(TERRAIN_BANK, config)
+    converted = []
+    for case in cases:
+        if case.family != "elimination_3v2":
+            continue
+        case_id = case.case_id.replace(case.family, PURSUIT_FAMILY)
+        spec = replace(
+            case.spec,
+            name=case_id,
+            objectives=(case.spec.objectives[0], TeamObjective(ObjectiveKind.SURVIVE)),
+        )
+        pursuit = replace(
+            case,
+            case_id=case_id,
+            family=PURSUIT_FAMILY,
+            spec=spec,
+            fingerprint=layout_fingerprint(spec),
+        )
+        validate_case(pursuit)
+        converted.append(encode_case(pursuit))
+    payload = {
+        **source,
+        "version": PURSUIT_BANK_VERSION,
+        "source_bank_digest": source["digest"],
+        "cases": converted,
+    }
+    del payload["digest"]
+    payload["digest"] = hashlib.sha256(canonical_json(payload).encode()).hexdigest()
+    return payload
+
+
 def load_validation_bank(
     path: str | Path, config: GeneratorConfig
 ) -> tuple[dict, tuple[MatchCase, ...]]:
@@ -629,21 +697,24 @@ def load_validation_bank(
     if hashlib.sha256(canonical_json(payload).encode()).hexdigest() != digest:
         raise ValueError("general-combat bank digest differs")
     payload["digest"] = digest
+    pursuit_bank = payload["version"] == PURSUIT_BANK_VERSION
+    families = (PURSUIT_FAMILY,) if pursuit_bank else FAMILIES
     if (
-        payload["version"] != config.version
+        (pursuit_bank and config.version != TERRAIN_GENERATOR_VERSION)
+        or (not pursuit_bank and payload["version"] != config.version)
         or payload["generator_version"] != config.version
         or payload["bank_seed"] != config.bank_seed
         or payload["layouts_per_family"] != config.layouts_per_family
     ):
         raise ValueError("general-combat bank version or config differs")
     cases = tuple(decode_case(data) for data in payload["cases"])
-    if len(cases) != len(FAMILIES) * config.layouts_per_family:
+    if len(cases) != len(families) * config.layouts_per_family:
         raise ValueError("general-combat bank count differs")
     if len({case.fingerprint for case in cases}) != len(cases):
         raise ValueError("general-combat bank repeats a layout")
     if any(
         sum(case.family == family for case in cases) != config.layouts_per_family
-        for family in FAMILIES
+        for family in families
     ):
         raise ValueError("general-combat bank family balance differs")
     return payload, cases
@@ -656,13 +727,20 @@ def paired_spec(case: MatchCase, initiative: Owner) -> MatchSpec:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--output", type=Path, default=DEFAULT_BANK)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--pursuit-bank", action="store_true")
     parser.add_argument(
         "--overwrite", action="store_true", help="replace this generated bank"
     )
     args = parser.parse_args()
+    if args.output is None:
+        args.output = PURSUIT_BANK if args.pursuit_bank else DEFAULT_BANK
     config = GeneratorConfig.load(args.config)
-    payload = build_validation_bank(config)
+    payload = (
+        build_pursuit_bank(config)
+        if args.pursuit_bank
+        else build_validation_bank(config)
+    )
     if args.output.exists() and not args.overwrite:
         existing, _ = load_validation_bank(args.output, config)
         if existing != payload:

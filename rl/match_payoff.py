@@ -17,7 +17,7 @@ from rl.match_pool import FrozenPolicyOpponent, OpponentPool
 from rl.match_scenarios import (
     DEFAULT_BANK,
     DEFAULT_CONFIG,
-    FAMILIES,
+    SUPPORTED_FAMILIES,
     GeneratorConfig,
     load_validation_bank,
     paired_spec,
@@ -69,7 +69,7 @@ def evaluate_payoffs(
     """Score each ordered policy pair on identical layouts in both seats."""
     if (
         not families
-        or any(family not in FAMILIES for family in families)
+        or any(family not in SUPPORTED_FAMILIES for family in families)
         or type(cases_per_family) is not int
         or not 1 <= cases_per_family <= 24
         or type(action_limit) is not int
@@ -182,7 +182,9 @@ def main() -> None:
     parser.add_argument("--pool", type=Path, required=True)
     parser.add_argument("--bank", type=Path, default=DEFAULT_BANK)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--family", choices=FAMILIES, action="append", default=[])
+    parser.add_argument(
+        "--family", choices=SUPPORTED_FAMILIES, action="append", default=[]
+    )
     parser.add_argument("--cases-per-family", type=int, default=1)
     parser.add_argument("--action-limit", type=int, default=1000)
     parser.add_argument("--output", type=Path, required=True)

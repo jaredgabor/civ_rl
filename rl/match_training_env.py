@@ -12,7 +12,7 @@ from engine.types import Owner
 from rl.match_env import MatchCivEnv
 from rl.match_pool import OpponentPool
 from rl.match_scenarios import (
-    FAMILIES,
+    SUPPORTED_FAMILIES,
     GeneratorConfig,
     MatchCase,
     generate_case,
@@ -22,7 +22,7 @@ from rl.match_scripts import TRAINING_STYLES, ScriptedMatchOpponent
 
 def validate_mixture(mixture: Mapping[str, float]) -> dict[str, float]:
     if not mixture or any(
-        family not in FAMILIES
+        family not in SUPPORTED_FAMILIES
         or type(weight) not in (int, float)
         or not 0 < weight <= 1
         for family, weight in mixture.items()
@@ -31,7 +31,11 @@ def validate_mixture(mixture: Mapping[str, float]) -> dict[str, float]:
     total = sum(mixture.values())
     if not 0.999999 <= total <= 1.000001:
         raise ValueError("match family probabilities must sum to one")
-    return {family: float(mixture[family]) for family in FAMILIES if family in mixture}
+    return {
+        family: float(mixture[family])
+        for family in SUPPORTED_FAMILIES
+        if family in mixture
+    }
 
 
 class GeneratedMatchEnv(MatchCivEnv):
@@ -47,7 +51,11 @@ class GeneratedMatchEnv(MatchCivEnv):
         validation_fingerprints: frozenset[str],
         action_limit: int = 1000,
         opponent_pool: Path | None = None,
+        attacker_probability: float = 0.5,
     ) -> None:
+        if not 0.0 <= attacker_probability <= 1.0:
+            raise ValueError("attacker probability must be between 0 and 1")
+        self.attacker_probability = attacker_probability
         if (
             type(run_seed) is not int
             or run_seed < 0
@@ -97,7 +105,14 @@ class GeneratedMatchEnv(MatchCivEnv):
         )
         initiative = self._sampler.choice(tuple(Owner))
         self.scenario = replace(self.case.spec, initiative=initiative)
-        self.learner_owner = self._sampler.choice(tuple(Owner))
+        if self.attacker_probability == 0.5:
+            self.learner_owner = self._sampler.choice(tuple(Owner))
+        else:
+            self.learner_owner = (
+                Owner.ATTACKER
+                if self._sampler.random() < self.attacker_probability
+                else Owner.DEFENDER
+            )
         self.opponent_owner = opponent(self.learner_owner)
         if self.pool is None:
             style = self._sampler.choice(TRAINING_STYLES)

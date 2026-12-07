@@ -18,6 +18,26 @@ from rl.match_scenarios import (
 from rl.match_training_env import GeneratedMatchEnv, validate_mixture
 
 
+@pytest.mark.parametrize(
+    ("probability", "owner"), [(0.0, Owner.DEFENDER), (1.0, Owner.ATTACKER)]
+)
+def test_learner_seat_probability_extremes(probability, owner):
+    env = GeneratedMatchEnv(
+        GeneratorConfig.load(),
+        run_seed=0,
+        worker_rank=0,
+        mixture={"elimination_3v3": 1.0},
+        validation_fingerprints=frozenset(),
+        attacker_probability=probability,
+    )
+    try:
+        for _ in range(4):
+            _, info = env.reset()
+            assert info["learner_owner"] == int(owner)
+    finally:
+        env.close()
+
+
 def test_generated_env_samples_both_seats_and_is_reproducible() -> None:
     config = GeneratorConfig.load()
     _, bank = load_validation_bank(DEFAULT_BANK, config)

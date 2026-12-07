@@ -20,7 +20,7 @@ from rl.match_env import MatchCivEnv
 from rl.match_scenarios import (
     DEFAULT_BANK,
     DEFAULT_CONFIG,
-    FAMILIES,
+    SUPPORTED_FAMILIES,
     GeneratorConfig,
     load_validation_bank,
     paired_spec,
@@ -85,7 +85,7 @@ def evaluate_checkpoint(
     """Evaluate a frozen CPU copy; report every match and grouped scores."""
     if output is not None and output.exists():
         raise FileExistsError(output)
-    if not families or any(family not in FAMILIES for family in families):
+    if not families or any(family not in SUPPORTED_FAMILIES for family in families):
         raise ValueError("evaluation needs known families")
     if type(cases_per_family) is not int or not 1 <= cases_per_family <= 24:
         raise ValueError("evaluation case count must be in [1, 24]")
@@ -205,7 +205,9 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--bank", type=Path, default=DEFAULT_BANK)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--family", choices=FAMILIES, action="append", required=True)
+    parser.add_argument(
+        "--family", choices=SUPPORTED_FAMILIES, action="append", required=True
+    )
     parser.add_argument("--cases-per-family", type=int, default=24)
     parser.add_argument("--action-limit", type=int, default=1000)
     parser.add_argument("--output", type=Path, required=True)
