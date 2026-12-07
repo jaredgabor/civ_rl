@@ -715,3 +715,25 @@ checked; the one-page limit passed. No code changed, so tests and Ruff checks
 were not run. Personal motivation remains for the user to fill in; an optional
 verified replay clip is proposed for the deck. Next: tailor the outline to the
 interview audience and create the slides/clip if requested.
+
+## Terrain siege evaluation
+
+The seed-0 mixed-terrain pilot trained on siege and 3v2 elimination with frozen
+opponents and scripts. Its selected checkpoint faced its SP07 terrain parent on
+24 siege validation layouts with both initiatives. Counting only rows with
+`policy_a=candidate` and `policy_b=parent`, deterministic play produced 22
+captures, 25 losses and one draw as attacker, and 36 wins and 12 losses as
+defender. Sampled play produced 14 captures and 34 losses as attacker, and
+42 wins and six losses as defender. Defender wins include eliminating the
+attacking army as well as holding the city to the deadline. This comparison
+covers one training seed and one parent opponent. Local evidence:
+`outputs/rl/sp09-mixed-assessment-siege-full/report.json` and the checkpoint
+identities in `outputs/rl/sp09-mixed-assessment-pool/manifest.json`.
+
+README review (2026-12-07): Replaced the Step 2 forecast and stale planning
+links with the benchmark progression, the two-player experiments, and a
+checkpoint-free replay quickstart. Verified the replay, its PNG frames, the
+scripted Gymnasium baseline and nine replay tests against an archive of
+tracked files using the installed locked project environment. The docs branch
+does not track the scenario banks in `training_resources/`; packaging those
+banks would be a separate step for reproducing the later training runs.
